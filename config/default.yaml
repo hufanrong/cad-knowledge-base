@@ -1,81 +1,126 @@
-# CAD Knowledge Base Configuration
-# This file is loaded by src/core/config.py
-# 2026-08-18: 资料库迁移至 WorkBuddy 体系 D:/WorkBuddy/work/data/knowledge_base
+# =============================================================================
+# CAD Knowledge Base —— 默认配置（随代码入库，请勿写入本机绝对路径）
+# =============================================================================
+# 设计原则：本文件只放**相对路径**与通用默认值，保证一份代码能在任意机器部署。
+#
+# 需要本机差异（绝对路径、密钥、私有工程目录）时，**不要改本文件**，
+# 而是新建 config/local.yaml（已被 .gitignore 排除），写法与本文相同，
+# 框架会按键深合并覆盖，local.yaml 优先。
+#
+# 所有路径字段均支持：
+#   - 相对路径  →  相对**代码仓库根目录**
+#   - ~ 展开    →  Path.expanduser()
+#   - ${VAR}    →  环境变量替换；${VAR:-默认} 带默认值
+#
+# 想把数据放到大盘/ NAS / 移动硬盘，只需设置一个变量：
+#   Windows:  set CADKB_DATA_ROOT=D:\CadData
+#   Linux :   export CADKB_DATA_ROOT=/mnt/data/cadkb
+# 下方 ${CADKB_DATA_ROOT:-data/knowledge_base} 会自动跟随。
+# =============================================================================
 
-# Database
+# -----------------------------------------------------------------------------
+# 数据库
+# -----------------------------------------------------------------------------
 database:
   type: sqlite
-  path: D:/WorkBuddy/work/data/knowledge_base/database/cadkb.db
+  path: ${CADKB_DATA_ROOT:-data/knowledge_base}/database/cadkb.db
 
-# Knowledge Base storage
+# -----------------------------------------------------------------------------
+# 知识库存储（全部位于数据根之下，不入 git）
+# -----------------------------------------------------------------------------
 storage:
-  root: D:/WorkBuddy/work/data/knowledge_base
-  # OriginalFiles 层：原始文件副本（按类型归档，SHA256 去重）
-  raw_dir: D:/WorkBuddy/work/data/knowledge_base/OriginalFiles
-  # ParsedData 层：解析结果（JSON/MD/TXT）
-  parsed_dir: D:/WorkBuddy/work/data/knowledge_base/ParsedData
-  normalized_dir: D:/WorkBuddy/work/data/knowledge_base/ParsedData/normalized
-  metadata_dir: D:/WorkBuddy/work/data/knowledge_base/ParsedData/metadata
-  # 预览
-  thumbnails_dir: D:/WorkBuddy/work/data/knowledge_base/Preview
-  # 向量库（VectorDB）
-  # 2026-11-12：旧 VectorDB/ 的 HNSW 索引文件为旧格式/头部损坏，chromadb 1.5.9
-  # 加载时按坏头算出天文数字的 max_elements → 内存分配失败、进程被 abort
-  # （日志：memory allocation of 33554432 bytes failed）。旧目录原样保留备查，
-  # 新库切到 VectorDB_v2/，由 rebuild-index --embeddings 重建。
-  embeddings_dir: D:/WorkBuddy/work/data/knowledge_base/VectorDB_v2
-  # 搜索索引
-  indexes_dir: D:/WorkBuddy/work/data/knowledge_base/Index
-  # 日志
-  logs_dir: D:/WorkBuddy/work/data/knowledge_base/Logs
-  # 临时目录
-  temp_dir: D:/WorkBuddy/work/data/knowledge_base/Temp
+  # 数据根：主库、原件副本、解析结果、向量库都放在这里
+  root: ${CADKB_DATA_ROOT:-data/knowledge_base}
 
-# ODA File Converter
+  # OriginalFiles 层：原始文件副本（按类型归档，SHA256 去重）
+  raw_dir: ${CADKB_DATA_ROOT:-data/knowledge_base}/OriginalFiles
+
+  # ParsedData 层：解析结果（JSON/MD/TXT）
+  parsed_dir: ${CADKB_DATA_ROOT:-data/knowledge_base}/ParsedData
+  normalized_dir: ${CADKB_DATA_ROOT:-data/knowledge_base}/ParsedData/normalized
+  metadata_dir: ${CADKB_DATA_ROOT:-data/knowledge_base}/ParsedData/metadata
+
+  # 预览图（图纸 PNG 缩略图）
+  thumbnails_dir: ${CADKB_DATA_ROOT:-data/knowledge_base}/Preview
+
+  # 向量库（chromadb + HNSW）
+  # 注意：换机器/换库后必须重建，不能直接拷贝旧目录——
+  # HNSW 索引文件与 chromadb 版本强绑定，版本不符会在加载时按坏头算出
+  # 天量 max_elements 导致内存分配失败。重建命令：
+  #   python -m src.cli rebuild-index --embeddings
+  embeddings_dir: ${CADKB_DATA_ROOT:-data/knowledge_base}/VectorDB
+
+  # 日志
+  logs_dir: ${CADKB_DATA_ROOT:-data/knowledge_base}/Logs
+
+  # 临时目录（导出、中间产物）
+  temp_dir: ${CADKB_DATA_ROOT:-data/knowledge_base}/Temp
+
+# -----------------------------------------------------------------------------
+# 多项目：工程注册表与默认工程根
+# -----------------------------------------------------------------------------
+# 本平台按“部署方 ↔ 自有工程项目”使用。别人 clone 后应把 default_dir
+# 指向他自己的工程工作区，并在 registry 里登记自己的项目列表。
+projects:
+  # 工程注册表（JSON）。格式见 docs/DEPLOY.md，模板见 projects.example.json
+  registry: projects.json
+
+  # 默认工程根：未指定 project 参数时使用
+  # 目录约定：<root>/02_数据库、<root>/04_输出、<root>/05_现场资料 ...
+  default_dir: ${CADKB_PROJECT_DIR:-Projects/DEFAULT_PROJECT}
+
+# -----------------------------------------------------------------------------
+# ODA File Converter（DWG → DXF，可选但强烈建议）
+# -----------------------------------------------------------------------------
 oda:
-  # Path to ODAFileConverter.exe (leave empty to auto-detect)
-  exe_path: "D:\\ODA\\ODAFileConverter\\ODAFileConverter.exe"
-  # Default output DXF version for DWG conversion
+  # 留空则自动探测常见安装位置（见 Config.find_oda_converter）
+  exe_path: "${CADKB_ODA_PATH:-}"
   output_version: ACAD2018
-  # Enable audit during conversion
   audit: true
 
-# Parser settings
-parser:
-  # Default parser for DXF files
-  dxf_parser: ezdxf
-  # MTEXT: strip formatting codes
-  strip_mtext_codes: true
-  # Save raw MTEXT content alongside cleaned text
-  save_raw_mtext: true
-  # Maximum entities to parse (0 = unlimited)
-  max_entities: 0
+# -----------------------------------------------------------------------------
+# OCR（扫描件文字识别，可选）
+# -----------------------------------------------------------------------------
+ocr:
+  # Tesseract 语言包目录（含 chi_sim.traineddata 等）；留空用系统默认
+  tessdata_dir: "${CADKB_TESSDATA:-}"
 
-# Quality check
+# -----------------------------------------------------------------------------
+# 解析器
+# -----------------------------------------------------------------------------
+parser:
+  dxf_parser: ezdxf
+  strip_mtext_codes: true
+  save_raw_mtext: true
+  max_entities: 0          # 0 = 不限制
+
+# -----------------------------------------------------------------------------
+# 质量检查
+# -----------------------------------------------------------------------------
 quality:
-  # Minimum acceptable data completeness (0-1)
   min_completeness: 0.5
-  # Enable coordinate validation
   check_coordinates: true
-  # Enable unit detection
   check_units: true
 
-# Logging
+# -----------------------------------------------------------------------------
+# 日志
+# -----------------------------------------------------------------------------
 logging:
   level: INFO
   format: "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
   date_format: "%Y-%m-%d %H:%M:%S"
   file_enabled: true
 
-# LLM (Phase 7) — OpenAI-compatible API
-# Leave api_key empty to run in "evidence-only" mode (no generation).
+# -----------------------------------------------------------------------------
+# LLM（AI 问答，可选）
+# -----------------------------------------------------------------------------
+# api_key 留空 = 证据模式（只返回检索结果，不生成自然语言回答），功能可用。
+# 任何 OpenAI 兼容端点均可：DeepSeek / 智谱 GLM / 通义千问 / Ollama 本地。
+# 密钥强烈建议写在 config/local.yaml 或 .env，不要提交到仓库。
 llm:
-  # API base URL (OpenAI-compatible). Examples:
-  #   https://api.openai.com/v1
-  #   https://dashscope.aliyuncs.com/compatible-mode/v1  (阿里云百炼)
-  base_url: "https://api.openai.com/v1"
-  api_key: ""
-  model: "gpt-4o-mini"
-  # Max tokens for generated answer
+  base_url: "${CADKB_LLM_BASE_URL:-https://api.openai.com/v1}"
+  api_key: "${CADKB_LLM_API_KEY:-}"
+  model: "${CADKB_LLM_MODEL:-gpt-4o-mini}"
   max_tokens: 800
   temperature: 0.2
+  timeout: 60

@@ -7,11 +7,21 @@
 .dockerignore
 
 # 数据与运行产物（绝不允许进入镜像）
+data/
 KnowledgeBase/
 logs/
+exports/
+outputs/
+_backup_*/
 *.db
 *.sqlite
 *.sqlite3
+*.bak_*
+*.bak-*
+
+# 本机/本部署私有配置（含绝对路径与密钥，绝不进镜像）
+config/local.yaml
+projects.json
 
 # 环境与密钥
 .env

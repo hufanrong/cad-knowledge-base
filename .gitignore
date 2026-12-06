@@ -78,4 +78,37 @@ data/tessdata/*.traineddata
 
 # 编辑器/人工备份残留
 *.bak-*
+*.bak_*
+*.bak[0-9]*
 *.orig
+
+# =============================================================================
+# 数据与部署私有文件 —— 代码可移植，数据一律不入库
+# =============================================================================
+# 本机/本部署专属配置（绝对路径、LLM 密钥）。他人 clone 后本文件不存在是正常的。
+config/local.yaml
+
+# 工程注册表：每个部署方登记自己的工程项目路径，不能共用一个
+projects.json
+
+# 运行时数据根（主库、原件副本、解析结果、向量库、日志、临时导出）
+data/
+KnowledgeBase/
+
+# 导入与导出产物
+exports/
+outputs/
+
+# 运行期备份目录
+_backup_*/
+
+# 一次性排查脚本（不随仓库分发）
+scripts/_diag_*.py
+scripts/_extract_*.py
+
+# 项目专用一次性脚本：内含具体项目的桌面路径与文件清单，
+# 属本部署私有资产，不具通用性。通用能力请在 src/ 或 src/cli 中实现。
+scripts/gen_*_confirm.py
+scripts/link_xuanchang_ledger.py
+scripts/parse_xuanchang_packing.py
+

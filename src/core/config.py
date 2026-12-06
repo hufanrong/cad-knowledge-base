@@ -16,22 +16,53 @@ if _env_path.exists():
     load_dotenv(_env_path)
 
 
+def _env(name: str, default: Optional[str] = None) -> Optional[str]:
+    """读取环境变量，**空串视为未设置**。
+
+    ``.env.example`` 里有多行 ``KEY=`` 形式的空占位（如 CADKB_DATA_ROOT=），
+    若把空串当成有效值，会覆盖 YAML 中的有效默认，导致路径解析成空、
+    日志级别变空。这里统一拦截。
+    """
+    try:
+        val = os.environ[name]
+    except KeyError:
+        return default
+    return val if val.strip() else default
+
+
+def _deep_merge(base: dict, override: dict) -> dict:
+    """递归合并两层配置，override 优先。列表按整体替换。"""
+    out = dict(base or {})
+    for k, v in (override or {}).items():
+        if k in out and isinstance(out[k], dict) and isinstance(v, dict):
+            out[k] = _deep_merge(out[k], v)
+        else:
+            out[k] = v
+    return out
+
+
 class Config:
-    """Global configuration loaded from YAML + environment variables."""
+    """Global configuration loaded from YAML + environment variables.
+
+    配置分层（后者覆盖前者，逐键深合并）：
+        config/default.yaml   —— 随代码入库，只放**相对路径**与通用默认值
+        config/local.yaml     —— 本机/本部署专属，**不入库**（含绝对路径、密钥）
+        环境变量               —— 最高优先级，适合容器与 CI
+    """
 
     def __init__(self):
         self._yaml_config: dict = {}
         self._load_yaml()
 
         # Database
-        db_path = os.environ.get(
+        db_path = _env(
             "CADKB_DB_PATH",
             self._yaml_get("database.path", "KnowledgeBase/database/cadkb.db"),
         )
         self.db_path = self._resolve_path(db_path)
 
         # Storage
-        kb_root = os.environ.get(
+        kb_root = _env(
             "CADKB_KB_ROOT",
             self._yaml_get("storage.root", "KnowledgeBase"),
         )
@@ -55,7 +86,7 @@ class Config:
             self._yaml_get("storage.embeddings_dir", "KnowledgeBase/embeddings")
         )
         self.logs_dir = self._resolve_path(
-            os.environ.get(
+            _env(
                 "CADKB_LOG_DIR",
                 self._yaml_get("storage.logs_dir", "KnowledgeBase/logs"),
             )
@@ -65,7 +96,7 @@ class Config:
         )
 
         # ODA File Converter
-        self.oda_exe_path = os.environ.get(
+        self.oda_exe_path = _env(
             "CADKB_ODA_PATH", self._yaml_get("oda.exe_path", "")
         )
         self.oda_output_version = self._yaml_get("oda.output_version", "ACAD2018")
@@ -82,13 +113,13 @@ class Config:
         self.check_units = self._yaml_get("quality.check_units", True)
 
         # LLM (Phase 7) — OpenAI-compatible API
-        self.llm_base_url = os.environ.get(
+        self.llm_base_url = _env(
             "CADKB_LLM_BASE_URL", self._yaml_get("llm.base_url", "https://api.openai.com/v1")
         )
-        self.llm_api_key = os.environ.get(
+        self.llm_api_key = _env(
             "CADKB_LLM_API_KEY", self._yaml_get("llm.api_key", "")
         )
-        self.llm_model = os.environ.get(
+        self.llm_model = _env(
             "CADKB_LLM_MODEL", self._yaml_get("llm.model", "gpt-4o-mini")
         )
         self.llm_max_tokens = self._yaml_get("llm.max_tokens", 800)
@@ -97,13 +128,13 @@ class Config:
         # 超时即失败；默认 60s，可用 CADKB_LLM_TIMEOUT 覆盖。
         try:
             self.llm_timeout = float(
-                os.environ.get("CADKB_LLM_TIMEOUT", self._yaml_get("llm.timeout", 60))
+                _env("CADKB_LLM_TIMEOUT", self._yaml_get("llm.timeout", 60))
             )
         except (TypeError, ValueError):
             self.llm_timeout = 60.0
 
         # Logging
-        self.log_level = os.environ.get(
+        self.log_level = _env(
             "CADKB_LOG_LEVEL", self._yaml_get("logging.level", "INFO")
         )
         self.log_format = self._yaml_get(
@@ -113,11 +144,65 @@ class Config:
         self.log_date_format = self._yaml_get("logging.date_format", "%Y-%m-%d %H:%M:%S")
         self.log_file_enabled = self._yaml_get("logging.file_enabled", True)
 
+        # Projects (多项目：工程注册表与默认工程根)
+        # 不同部署方接入不同工程项目，故这两项必须可外部指定，不能写死。
+        self.registry_path = self._expand(
+            _env(
+                "CADKB_PROJECTS_REGISTRY",
+                self._yaml_get("projects.registry", "projects.json"),
+            )
+        )
+        # 兼容历史变量 SITE_PROJECT_DIR
+        self.default_project_dir = self._expand(
+            _env("CADKB_PROJECT_DIR")
+            or _env("SITE_PROJECT_DIR")
+            or self._yaml_get("projects.default_dir", "Projects/DEFAULT_PROJECT")
+        )
+
+        # OCR（Tesseract 语言包目录，可选）
+        self.ocr_tessdata_dir = _env(
+            "CADKB_TESSDATA", self._yaml_get("ocr.tessdata_dir", "")
+        )
+
     def _load_yaml(self):
-        config_path = PROJECT_ROOT / "config" / "default.yaml"
-        if config_path.exists():
-            with open(config_path, "r", encoding="utf-8") as f:
-                self._yaml_config = yaml.safe_load(f) or {}
+        """加载 default.yaml，再用 local.yaml 深合并覆盖。"""
+        merged: dict = {}
+        config_dir = PROJECT_ROOT / "config"
+        for name in ("default.yaml", "local.yaml"):
+            p = config_dir / name
+            if not p.exists():
+                continue
+            try:
+                with open(p, "r", encoding="utf-8") as f:
+                    data = yaml.safe_load(f) or {}
+            except (OSError, yaml.YAMLError):
+                # 配置文件损坏不应让整个服务起不来，跳过并保留上一层
+                continue
+            merged = _deep_merge(merged, data)
+        self._yaml_config = merged
+
+    @staticmethod
+    def _expand(value: str) -> str:
+        """展开 ${VAR} / ${VAR:-default} 占位符，便于配置里引用环境变量。
+
+        语义与 shell 的 ``:-`` 对齐：**变量未设置或为空串**时都取默认值，
+        避免 .env 里写了 ``CADKB_DATA_ROOT=`` 却得到空路径。
+        """
+        if not isinstance(value, str) or "${" not in value:
+            return value
+
+        import re
+
+        pattern = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
+
+        def _sub(m):
+            name, fallback = m.group(1), m.group(2)
+            env_val = _env(name)
+            if env_val:                      # 非空才采用
+                return env_val
+            return fallback if fallback is not None else ""
+
+        return pattern.sub(_sub, value)
 
     def _yaml_get(self, key: str, default=None):
         """Get nested value from YAML config using dot notation."""
@@ -131,8 +216,11 @@ class Config:
         return val
 
     def _resolve_path(self, path_str: str) -> Path:
-        """Resolve a path relative to project root if not absolute."""
-        p = Path(path_str)
+        """Resolve a path relative to project root if not absolute.
+
+        支持 ``~`` 展开与 ``${VAR}`` 环境变量占位，便于跨机器迁移。
+        """
+        p = Path(self._expand(str(path_str))).expanduser()
         if p.is_absolute():
             return p
         return PROJECT_ROOT / p
@@ -192,3 +280,13 @@ def get_config() -> Config:
     if _config is None:
         _config = Config()
     return _config
+
+
+def reset_config() -> Config:
+    """丢弃缓存并重新加载配置。
+
+    用于部署脚本写完 config/local.yaml 之后、或测试中切换环境变量的场景。
+    """
+    global _config
+    _config = None
+    return get_config()
