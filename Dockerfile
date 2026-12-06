@@ -20,10 +20,12 @@ RUN pip install --no-cache-dir --upgrade pip \
 # 拷贝源码（.dockerignore 已排除数据/环境目录）
 COPY . .
 
-# 运行时数据目录（挂载卷）
-RUN mkdir -p /app/KnowledgeBase
+# 运行时数据目录：容器内固定落在 /app/data，请挂载卷持久化
+# （代码与数据分离：数据不进镜像，compose 中用 volumes 指向宿主目录）
+ENV CADKB_DATA_ROOT=/app/data
+RUN mkdir -p /app/data/knowledge_base
 
-EXPOSE 8000 8501
+EXPOSE 8100 8501
 
-# 默认启动 REST API；GUI 服务请通过 docker-compose 覆盖 command
-CMD ["python", "-m", "src.cli.main", "serve"]
+# 默认启动 REST API（8100）；GUI 服务请通过 docker-compose 覆盖 command
+CMD ["uvicorn", "src.api.app:app", "--host", "0.0.0.0", "--port", "8100"]

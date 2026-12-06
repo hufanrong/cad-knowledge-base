@@ -610,7 +610,7 @@ def agent_query_cmd(query, top_k, json_output):
 
 @cli.command()
 @click.option("--host", default="127.0.0.1", help="Bind host")
-@click.option("--port", "-p", default=8000, help="Bind port")
+@click.option("--port", "-p", default=8100, help="Bind port（默认 8100；8000 留给现场记录门户）")
 @click.option("--reload", is_flag=True, help="Auto-reload on code changes")
 def serve(host, port, reload):
     """启动 REST API 服务."""

@@ -1,7 +1,12 @@
 # ============================================================
 # CAD Knowledge Base - Docker Compose (API + GUI)
 # 用法：docker compose up -d --build
-# 数据持久化在命名卷 kb_data，容器重建不丢数据
+#
+# 数据与镜像分离：容器内数据根固定为 /app/data，由命名卷 kb_data 持久化。
+# 若想直接用宿主目录（推荐，便于备份与迁移），把 volumes 改成绑定挂载：
+#     - D:/CadData:/app/data        # Windows
+#     - /mnt/data/cadkb:/app/data   # Linux
+# 镜像内不含任何业务数据，可安全分发。
 # ============================================================
 services:
   api:
@@ -9,15 +14,16 @@ services:
     image: cad-knowledge-base:latest
     container_name: cadkb-api
     ports:
-      - "8000:8000"
+      - "8100:8100"
     environment:
-      - CADKB_DB_PATH=/app/KnowledgeBase/database/cadkb.db
-      - CADKB_KB_ROOT=/app/KnowledgeBase
-      - CADKB_LOG_DIR=/app/KnowledgeBase/logs
+      - CADKB_DATA_ROOT=/app/data
       - CADKB_LOG_LEVEL=INFO
+      # 接入自己的工程项目时，把工程目录挂进容器再指向它
+      # - CADKB_PROJECT_DIR=/app/project
     volumes:
-      - kb_data:/app/KnowledgeBase
-    command: python -m src.cli.main serve
+      - kb_data:/app/data
+      # - D:/MyProject:/app/project     # 宿主工程目录（按需打开）
+    command: uvicorn src.api.app:app --host 0.0.0.0 --port 8100
 
   gui:
     image: cad-knowledge-base:latest
@@ -27,12 +33,10 @@ services:
     ports:
       - "8501:8501"
     environment:
-      - CADKB_DB_PATH=/app/KnowledgeBase/database/cadkb.db
-      - CADKB_KB_ROOT=/app/KnowledgeBase
-      - CADKB_LOG_DIR=/app/KnowledgeBase/logs
+      - CADKB_DATA_ROOT=/app/data
       - CADKB_LOG_LEVEL=INFO
     volumes:
-      - kb_data:/app/KnowledgeBase
+      - kb_data:/app/data
     command: python -m src.cli.main gui
 
 volumes:

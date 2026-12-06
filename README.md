@@ -22,6 +22,36 @@
 - 🖥️ 三种入口：CLI / REST API / Streamlit GUI
 - 🔒 数据全本地存储，API Key 走 `.env`，知识库数据不进 Git
 
+## 部署到自己的机器（代码与数据分离）
+
+本仓库**只含代码，不含任何业务数据**。设计前提是一份代码多人多机部署、各自接自己的工程项目。
+
+```bash
+git clone https://github.com/hufanrong/cad-knowledge-base.git
+cd cad-knowledge-base
+pip install -r requirements.txt
+
+# 一键初始化：建数据目录骨架 + 生成本机配置 + 初始化空库
+python scripts/deploy_init.py
+
+# 若要指定数据盘并接入自己的工程
+python scripts/deploy_init.py --data-root D:/CadData --project-dir D:/MyProject --project-id myproj
+
+python start_local.py     # 启动，API 端口 8100
+```
+
+三层目录约定：
+
+| 层次 | 内容 | 是否入库 | 指定方式 |
+|------|------|----------|----------|
+| 代码根 | `src/`、`scripts/`、`config/default.yaml` | ✅ | 仓库本身 |
+| 数据根 | 主库、原件副本、解析结果、向量库、日志 | ❌ | `CADKB_DATA_ROOT` 或 `config/local.yaml` |
+| 工程根 | 具体项目的现场资料、实体图、台账 | ❌ | `projects.json` 或 `CADKB_PROJECT_DIR` |
+
+代码中不存在绝对路径，统一从 `src/core/paths.py` 解析。
+
+> 完整说明（配置优先级、接入自己的项目、容器部署、迁移换机的坑）见 **[docs/DEPLOY.md](docs/DEPLOY.md)**。
+
 ## 环境要求
 
 | 依赖 | 要求 |
