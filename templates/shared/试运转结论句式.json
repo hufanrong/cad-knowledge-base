@@ -1,0 +1,227 @@
+{
+  "schema": 1,
+  "updated": "2026-10-31",
+  "note": "试运转结论标准句式库。规则：①句式固定、数字由现场实测填入；②未填的数字一律输出「待补充（字段名）」，绝不代填；③hint 中的「常用控制值/常用参考」仅为提示，最终以合同技术条件与现行验收规范为准。",
+  "types": [
+    {
+      "key": "belt_conveyor",
+      "name": "胶带输送机（皮带机）",
+      "keywords": ["胶带输送机", "胶带机", "皮带机", "带式输送机"],
+      "fields": [
+        { "key": "run_hours", "label": "空载运行时间", "unit": "h", "hint": "如实测 1 / 2 / 4" },
+        { "key": "belt_speed", "label": "实测带速", "unit": "m/s", "hint": "对照铭牌额定值" },
+        { "key": "deviation", "label": "最大跑偏量", "unit": "mm" },
+        { "key": "current", "label": "实测电流", "unit": "A" },
+        { "key": "rated_current", "label": "铭牌额定电流", "unit": "A" },
+        { "key": "temp_rise", "label": "减速机轴承温升", "unit": "℃", "hint": "常用控制值 40" }
+      ],
+      "sentence": "{equipment_name}空载试运转历时 {run_hours}，胶带运行平稳，无打滑、无堆料，实测带速 {belt_speed}，最大跑偏量 {deviation}；驱动装置运转平稳，减速机无异常噪声与渗漏，轴承温升 {temp_rise}；电机运行电流 {current}（铭牌额定 {rated_current}），三相电流基本平衡；各托辊转动灵活，滚筒无异常串动，张紧装置调整有效；拉绳开关、跑偏保护、防撕裂保护动作可靠。空载试运转合格。"
+    },
+    {
+      "key": "feeder",
+      "name": "给料机（板式/振动/圆盘）",
+      "keywords": ["给料机", "板式给料", "振动给料", "圆盘给料"],
+      "fields": [
+        { "key": "run_hours", "label": "空载运行时间", "unit": "h" },
+        { "key": "stroke", "label": "振幅/行程", "unit": "mm", "hint": "振动式填双振幅" },
+        { "key": "current", "label": "实测电流", "unit": "A" },
+        { "key": "temp_rise", "label": "轴承温升", "unit": "℃", "hint": "常用控制值 40" }
+      ],
+      "sentence": "{equipment_name}空载试运转历时 {run_hours}，设备运转平稳，往复（振动）动作到位，实测振幅（行程）{stroke}，无卡阻、无异常撞击声；电机运行电流 {current}，轴承温升 {temp_rise}；紧固件无松动，衬板与导向件无干涉。空载试运转合格。"
+    },
+    {
+      "key": "crusher",
+      "name": "破碎机（颚式/圆锥/反击）",
+      "keywords": ["破碎机", "颚破", "圆锥破", "反击破", "锤破"],
+      "fields": [
+        { "key": "run_hours", "label": "空载运行时间", "unit": "h" },
+        { "key": "current", "label": "实测电流", "unit": "A" },
+        { "key": "rated_current", "label": "铭牌额定电流", "unit": "A" },
+        { "key": "vibration", "label": "实测振动值", "unit": "mm/s" },
+        { "key": "temp_rise", "label": "轴承温升", "unit": "℃", "hint": "常用控制值 40" },
+        { "key": "gap", "label": "排料口实测开度", "unit": "mm" }
+      ],
+      "sentence": "{equipment_name}空载试运转历时 {run_hours}，主机运转平稳，无异常冲击与金属撞击声，实测振动值 {vibration}，轴承温升 {temp_rise}；电机运行电流 {current}（铭牌额定 {rated_current}）；排料口实测开度 {gap}，调整机构灵活有效；飞轮（皮带轮）转动方向正确，防护罩安装牢固，紧固件无松动。空载试运转合格。"
+    },
+    {
+      "key": "grinding",
+      "name": "粉磨设备（高压辊磨/立式磨/球磨）",
+      "keywords": ["高压辊磨", "立式磨", "球磨机", "辊磨机", "磨机"],
+      "fields": [
+        { "key": "run_hours", "label": "空载运行时间", "unit": "h" },
+        { "key": "current", "label": "实测电流", "unit": "A" },
+        { "key": "vibration", "label": "实测振动值", "unit": "mm/s" },
+        { "key": "temp_rise", "label": "轴承温升", "unit": "℃", "hint": "常用控制值 40" },
+        { "key": "oil_pressure", "label": "润滑系统压力", "unit": "MPa" },
+        { "key": "oil_temp", "label": "润滑油温", "unit": "℃" }
+      ],
+      "sentence": "{equipment_name}空载试运转历时 {run_hours}，磨体（辊系）运转平稳，无异常振动与异响，实测振动值 {vibration}，轴承温升 {temp_rise}；电机运行电流 {current}；润滑系统工作正常，供油压力 {oil_pressure}，回油温度 {oil_temp}，无渗漏；减速机（传动部）啮合平稳，联轴器对中良好，紧固件无松动；密封与防护装置完好。空载试运转合格。"
+    },
+    {
+      "key": "screen",
+      "name": "筛分设备（圆振/直线筛）",
+      "keywords": ["振动筛", "筛分机", "圆振动筛", "直线筛", "弧形筛"],
+      "fields": [
+        { "key": "run_hours", "label": "空载运行时间", "unit": "h" },
+        { "key": "amplitude", "label": "实测双振幅", "unit": "mm" },
+        { "key": "current", "label": "实测电流", "unit": "A" },
+        { "key": "temp_rise", "label": "轴承温升", "unit": "℃", "hint": "常用控制值 40" },
+        { "key": "spring_height", "label": "弹簧压缩高度差", "unit": "mm", "hint": "四角一致性" }
+      ],
+      "sentence": "{equipment_name}空载试运转历时 {run_hours}，筛箱做直线（圆）运动平稳，实测双振幅 {amplitude}，四角运转轨迹一致，弹簧压缩高度差 {spring_height}；电机运行电流 {current}，轴承温升 {temp_rise}；筛板（筛网）张紧可靠无松动，激振器无异常噪声，各处联接螺栓按力矩紧固到位；进出料口无干涉。空载试运转合格。"
+    },
+    {
+      "key": "pump",
+      "name": "泵类（渣浆泵/离心泵/液下泵）",
+      "keywords": ["渣浆泵", "离心泵", "液下泵", "水泵", "给水泵", "油泵"],
+      "fields": [
+        { "key": "run_hours", "label": "试运转时间", "unit": "h" },
+        { "key": "flow", "label": "实测流量", "unit": "m³/h" },
+        { "key": "head", "label": "实测扬程", "unit": "m" },
+        { "key": "current", "label": "实测电流", "unit": "A" },
+        { "key": "vibration", "label": "实测振动值", "unit": "mm/s" },
+        { "key": "temp_rise", "label": "轴承温升", "unit": "℃", "hint": "常用控制值 40" },
+        { "key": "seal_leak", "label": "填料（机械密封）渗漏", "unit": "滴/min" }
+      ],
+      "sentence": "{equipment_name}试运转历时 {run_hours}，运行平稳，实测流量 {flow}、扬程 {head}，电机运行电流 {current}，振动值 {vibration}，轴承温升 {temp_rise}；填料（机械密封）渗漏量 {seal_leak}，属正常范围；吸入、排出管路无异常振动与憋压，进出口阀门动作灵活，压力表指示稳定；地脚螺栓与联轴器对中经复检合格。运转正常。"
+    },
+    {
+      "key": "fan",
+      "name": "风机（离心/罗茨鼓风机）",
+      "keywords": ["风机", "鼓风机", "罗茨", "引风机", "排烟机", "一次风机"],
+      "fields": [
+        { "key": "run_hours", "label": "试运转时间", "unit": "h" },
+        { "key": "air_volume", "label": "实测风量", "unit": "m³/h" },
+        { "key": "pressure", "label": "实测风压", "unit": "Pa" },
+        { "key": "current", "label": "实测电流", "unit": "A" },
+        { "key": "vibration", "label": "实测振动值", "unit": "mm/s" },
+        { "key": "temp_rise", "label": "轴承温升", "unit": "℃", "hint": "常用控制值 40" }
+      ],
+      "sentence": "{equipment_name}试运转历时 {run_hours}，运转平稳，转向正确，实测风量 {air_volume}、风压 {pressure}，电机运行电流 {current}，振动值 {vibration}，轴承温升 {temp_rise}；进出风管道连接紧密，软连接无异常变形，风阀调节灵活；叶轮无摩擦碰撞，防护罩与接地可靠。运转正常。"
+    },
+    {
+      "key": "dust",
+      "name": "除尘设备（袋式/微雾抑尘）",
+      "keywords": ["除尘器", "除尘设备", "袋式除尘", "抑尘", "布袋"],
+      "fields": [
+        { "key": "run_hours", "label": "试运行时间", "unit": "h" },
+        { "key": "air_volume", "label": "实测处理风量", "unit": "m³/h" },
+        { "key": "pressure_diff", "label": "滤袋压差", "unit": "Pa" },
+        { "key": "pulse_pressure", "label": "脉冲喷吹压力", "unit": "MPa" },
+        { "key": "current", "label": "实测电流", "unit": "A" }
+      ],
+      "sentence": "{equipment_name}试运行历时 {run_hours}，系统运行正常，实测处理风量 {air_volume}，滤袋压差 {pressure_diff}，脉冲喷吹压力 {pulse_pressure}，电机运行电流 {current}；喷吹（微雾）系统动作顺序正确，电磁阀与气路无泄漏，灰斗卸灰顺畅、无积灰搭桥；壳体与管路密封良好，无明显漏风扬尘。试运行正常。"
+    },
+    {
+      "key": "crane",
+      "name": "起重设备（桥式/单梁/电动葫芦）",
+      "keywords": ["起重机", "电动葫芦", "行车", "天车", "单梁", "双梁"],
+      "fields": [
+        { "key": "capacity", "label": "额定起重量", "unit": "t", "hint": "按铭牌" },
+        { "key": "load_test", "label": "静载试验载荷", "unit": "t", "hint": "常用 1.25 倍额载" },
+        { "key": "span", "label": "跨度", "unit": "m" },
+        { "key": "run_time", "label": "空载运行时间", "unit": "min" }
+      ],
+      "sentence": "{equipment_name}安装完毕，跨度 {span}，额定起重量 {capacity}；空载试运行 {run_time}，大车、小车行走平稳，起升、下降动作正常，限位器与制动器动作可靠，无溜钩现象；静载试验加载 {load_test}，主梁跨中无明显残余变形，各结构件焊缝及连接螺栓无异常；轨道接头平顺，供电滑触线（电缆）可靠，接地良好。试验合格。"
+    },
+    {
+      "key": "conveyor_screw",
+      "name": "螺旋输送机/斗式提升机",
+      "keywords": ["螺旋输送机", "斗式提升机", "提升机", "埋刮板", "刮板机"],
+      "fields": [
+        { "key": "run_hours", "label": "空载运行时间", "unit": "h" },
+        { "key": "current", "label": "实测电流", "unit": "A" },
+        { "key": "temp_rise", "label": "轴承温升", "unit": "℃", "hint": "常用控制值 40" },
+        { "key": "chain_tension", "label": "链条（皮带）张紧量", "unit": "mm" }
+      ],
+      "sentence": "{equipment_name}空载试运转历时 {run_hours}，运转平稳，螺旋（料斗）无刮擦壳体，电流 {current}，轴承温升 {temp_rise}；链条（牵引带）张紧量 {chain_tension}，张紧装置调节有效；逆止装置动作可靠，检查门、盖板密封良好，检修平台与防护栏安装牢固。空载试运转合格。"
+    },
+    {
+      "key": "magnet",
+      "name": "除铁器（电磁/永磁）",
+      "keywords": ["除铁器", "磁选机", "电磁除铁", "永磁"],
+      "fields": [
+        { "key": "run_hours", "label": "运行时间", "unit": "h" },
+        { "key": "current", "label": "实测励磁（运行）电流", "unit": "A" },
+        { "key": "magnetic", "label": "实测磁感应强度", "unit": "mT" },
+        { "key": "distance", "label": "与输送带面悬挂距离", "unit": "mm" }
+      ],
+      "sentence": "{equipment_name}安装定位准确，与输送带面悬挂距离 {distance}；通电（运行）{run_hours} 后设备正常，实测励磁电流 {current}，吸铁面无异常温升；实测磁感应强度 {magnetic}；弃铁动作可靠，卸铁皮带（刮板）运行平稳无跑偏；设备接地与防护完好。运行正常。"
+    },
+    {
+      "key": "thickener",
+      "name": "浓密机/搅拌槽",
+      "keywords": ["浓密机", "搅拌槽", "搅拌机", "澄清", "槽体"],
+      "fields": [
+        { "key": "run_hours", "label": "空载（清水）运行时间", "unit": "h" },
+        { "key": "current", "label": "实测电流", "unit": "A" },
+        { "key": "torque", "label": "实测扭矩", "unit": "N·m" },
+        { "key": "temp_rise", "label": "减速机轴承温升", "unit": "℃", "hint": "常用控制值 40" }
+      ],
+      "sentence": "{equipment_name}清水（空载）试运转历时 {run_hours}，耙架（搅拌叶轮）转动平稳，无卡阻与异常噪声，实测驱动扭矩 {torque}，电机电流 {current}，减速机轴承温升 {temp_rise}；提升（过载保护）机构动作可靠，槽体与桥架无明显变形，紧固件无松动，各处密封无渗漏。试运转合格。"
+    },
+    {
+      "key": "filter",
+      "name": "过滤机/压滤机（脱水设备）",
+      "keywords": ["压滤机", "过滤机", "带式过滤", "陶瓷过滤", "脱水"],
+      "fields": [
+        { "key": "run_hours", "label": "试运行时间", "unit": "h" },
+        { "key": "pressure", "label": "进料（压榨）压力", "unit": "MPa" },
+        { "key": "current", "label": "实测电流", "unit": "A" },
+        { "key": "cycle_time", "label": "单循环时间", "unit": "min" },
+        { "key": "vacuum", "label": "真空度", "unit": "MPa", "hint": "真空式填" }
+      ],
+      "sentence": "{equipment_name}空载（清水）试运行历时 {run_hours}，各动作程序运行正常，单循环时间 {cycle_time}；液压（进料）系统压力 {pressure}，保压期间无泄漏，油缸动作平稳；滤板行走、压紧、松开到位，限位与安全保护可靠；电机电流 {current}；机架与管路无渗漏。试运行正常。"
+    },
+    {
+      "key": "kiln",
+      "name": "窑类（回转窑/酸化窑/干燥窑）",
+      "keywords": ["回转窑", "酸化窑", "干燥窑", "窑体", "窑头", "窑尾"],
+      "fields": [
+        { "key": "run_hours", "label": "空载运行时间", "unit": "h" },
+        { "key": "speed", "label": "筒体转速", "unit": "r/min" },
+        { "key": "current", "label": "主电机实测电流", "unit": "A" },
+        { "key": "axial_movement", "label": "筒体轴向窜动量", "unit": "mm" },
+        { "key": "temp_rise", "label": "托轮轴承温升", "unit": "℃", "hint": "常用控制值 40" }
+      ],
+      "sentence": "{equipment_name}空载试运转历时 {run_hours}，筒体转动平稳，实测转速 {speed}，轴向窜动量 {axial_movement}，运行中无异常振动与撞击声；主电机电流 {current}，托轮轴承温升 {temp_rise}；轮带与托轮接触均匀，挡轮工作正常；大齿圈（传动部）啮合良好，润滑系统供油正常、无渗漏；密封装置安装到位。空载试运转合格。"
+    },
+    {
+      "key": "vessel",
+      "name": "容器/换热/蒸发设备",
+      "keywords": ["蒸发器", "换热器", "储罐", "槽", "塔", "冷凝器", "加热器"],
+      "fields": [
+        { "key": "pressure_test", "label": "水压（气密）试验压力", "unit": "MPa" },
+        { "key": "hold_time", "label": "保压时间", "unit": "min" },
+        { "key": "temp_test", "label": "试验介质温度", "unit": "℃" }
+      ],
+      "sentence": "{equipment_name}安装完毕，经水压（气密）试验，试验压力 {pressure_test}，保压 {hold_time}（介质温度 {temp_test}），压力表读数无下降，各焊缝、法兰、接管及人孔处无渗漏、无可见变形；支座（鞍座）与基础接触良好，地脚螺栓紧固，防腐保温层完好。试验合格。"
+    },
+    {
+      "key": "motor",
+      "name": "电机（单机试运转）",
+      "keywords": ["电机", "电动机"],
+      "fields": [
+        { "key": "run_hours", "label": "空载运行时间", "unit": "h" },
+        { "key": "current", "label": "实测空载电流", "unit": "A" },
+        { "key": "rated_current", "label": "铭牌额定电流", "unit": "A" },
+        { "key": "vibration", "label": "实测振动值", "unit": "mm/s" },
+        { "key": "temp_rise", "label": "轴承温升", "unit": "℃", "hint": "常用控制值 40" },
+        { "key": "insulation", "label": "绝缘电阻", "unit": "MΩ" }
+      ],
+      "sentence": "{equipment_name}空载试运转历时 {run_hours}，转向正确、运转平稳，实测空载电流 {current}（铭牌额定 {rated_current}），振动值 {vibration}，轴承温升 {temp_rise}；试运转前实测绝缘电阻 {insulation}，符合送电条件；接线盒密封良好，接地可靠，铭牌与旋转方向标识清晰。试运转合格。"
+    },
+    {
+      "key": "general",
+      "name": "通用（其他机械设备）",
+      "keywords": [],
+      "fields": [
+        { "key": "run_hours", "label": "空载运行时间", "unit": "h" },
+        { "key": "current", "label": "实测电流", "unit": "A" },
+        { "key": "vibration", "label": "实测振动值", "unit": "mm/s" },
+        { "key": "temp_rise", "label": "轴承温升", "unit": "℃", "hint": "常用控制值 40" }
+      ],
+      "sentence": "{equipment_name}安装完毕并经检查合格，空载试运转历时 {run_hours}，运转平稳，无异常振动与噪声，实测振动值 {vibration}，电机运行电流 {current}，轴承温升 {temp_rise}；紧固件无松动，防护装置齐全，润滑部位油位正常。空载试运转合格。"
+    }
+  ]
+}

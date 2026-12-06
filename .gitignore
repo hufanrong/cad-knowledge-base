@@ -88,6 +88,9 @@ data/tessdata/*.traineddata
 # 本机/本部署专属配置（绝对路径、LLM 密钥）。他人 clone 后本文件不存在是正常的。
 config/local.yaml
 
+# 竣工制作：本机工程配置（含真实车间路径/位号/公司名），模板与示例配置才入库
+config/jg/config.json
+
 # 工程注册表：每个部署方登记自己的工程项目路径，不能共用一个
 projects.json
 

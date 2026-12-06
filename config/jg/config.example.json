@@ -1,0 +1,88 @@
+{
+  "schema": 1,
+  "note": "工程专用配置模板。复制为 config/jg/config.json 后按自己项目修改；该文件不入库（.gitignore 已排除）。root 支持相对仓库根或绝对路径，也可用环境变量 CADKB_PROJECT_DIR 覆盖。",
+  "generator": "src/jg/gen_jg_docs.py",
+  "template_dir": "templates/jg_master",
+  "default_preset": "concentration",
+  "table_types": [
+    {
+      "key": "开箱",
+      "name": "设备开箱记录",
+      "file": "设备开箱记录.docx"
+    },
+    {
+      "key": "基础复测",
+      "name": "设备安装基础复测记录表",
+      "file": "设备安装基础复测记录表.docx"
+    },
+    {
+      "key": "垫铁",
+      "name": "设备垫铁布置找平找正接触检查记录表",
+      "file": "设备垫铁布置找平找正接触检查记录表.docx"
+    },
+    {
+      "key": "安装检查",
+      "name": "设备安装检查记录",
+      "file": "设备安装检查记录.docx"
+    },
+    {
+      "key": "分项",
+      "name": "分项工程质量验收记录",
+      "file": "分项.docx"
+    },
+    {
+      "key": "单机",
+      "name": "单机无负荷试运转记录通用表",
+      "file": "单机无负荷试运转记录通用表.docx"
+    },
+    {
+      "key": "报验",
+      "name": "设备报验",
+      "file": "设备报验.docx"
+    },
+    {
+      "key": "子分部",
+      "name": "子分部工程质量验收记录",
+      "file": "子分部.docx"
+    },
+    {
+      "key": "联动",
+      "name": "系统联动试运行记录表",
+      "file": "系统联动试运行记录表.docx"
+    }
+  ],
+  "vendor_rules": {
+    "concentration": [],
+    "smelter": []
+  },
+  "meta": {
+    "project_name": "某新建选矿工程",
+    "unit_project": "选矿厂",
+    "contractor": "示例安装工程有限公司",
+    "owner": "示例建设单位",
+    "supervisor": "示例监理有限公司",
+    "project_manager": "张三",
+    "tech_leader": "李四",
+    "quality_leader": "王五"
+  },
+  "meta_note": "meta 用于填充模板中生成器不覆盖的栏位（安装单位/项目经理/监理/工程名称等）。留空则保留模板占位符原样。",
+  "presets": {
+    "concentration": {
+      "name": "选矿厂",
+      "root": "Projects/MY_PROJECT/竣工资料",
+      "exclude_prefix": [
+        "冶炼厂/"
+      ],
+      "unit_prefix": "选矿厂-",
+      "gapn_default": ""
+    },
+    "smelter": {
+      "name": "冶炼厂",
+      "root": "Projects/MY_PROJECT/竣工资料/冶炼厂",
+      "exclude_prefix": [],
+      "unit_prefix": "冶炼厂-",
+      "gapn_default": ""
+    }
+  },
+  "overrides": {}
+}
