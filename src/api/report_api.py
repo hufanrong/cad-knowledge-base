@@ -25,6 +25,7 @@ from pathlib import Path
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
+from src.core import paths
 from src.llm import get_llm_client
 from src.utils.logger import setup_logger
 
@@ -32,21 +33,14 @@ logger = setup_logger("cadkb.report")
 
 router = APIRouter(prefix="/api/report", tags=["report"])
 
-REGISTRY = Path(r"D:/WorkBuddy/MASTER/projects.json")
-DEFAULT_ROOT = Path(r"D:/WorkBuddy/Projects/PRJ-2026-001_Manono")
+# 注册表与默认工程根均由配置决定，不写死具体项目
+REGISTRY = paths.projects_registry()
+DEFAULT_ROOT = paths.default_project_dir()
 
 
 def _project_root(project: str = "") -> Path:
-    """按项目 id 解析工程根目录（注册表）；未命中回退默认 manono。"""
-    if project:
-        try:
-            data = json.loads(REGISTRY.read_text(encoding="utf-8"))
-            for p in data.get("projects", []):
-                if p.get("id") == project:
-                    return Path(p["root"])
-        except Exception:
-            pass
-    return DEFAULT_ROOT
+    """按项目 id 解析工程根目录（注册表）；未命中回退默认工程根。"""
+    return paths.find_project_root(project)
 
 
 def _load_engine(root: Path):

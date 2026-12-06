@@ -21,28 +21,24 @@ from pathlib import Path
 from fastapi import APIRouter
 from pydantic import BaseModel
 
+from src.core import paths
+
 router = APIRouter(prefix="/api/entities", tags=["entities"])
 
-PROJECT_DIR = Path(os.environ.get(
-    "SITE_PROJECT_DIR", r"D:/WorkBuddy/Projects/PRJ-2026-001_Manono"))
-ENTITY_DIR = PROJECT_DIR / "02_数据库" / "entity_graph"
-REGISTRY = Path(r"D:/WorkBuddy/MASTER/projects.json")
+# 工程定位全部走统一路径层：默认工程根由 CADKB_PROJECT_DIR /
+# config.projects.default_dir 决定，注册表位置由 config.projects.registry 决定。
+# 这样同一份代码在不同部署方指向各自的工程项目。
+PROJECT_DIR = paths.default_project_dir()
+ENTITY_DIR = paths.entity_graph_dir()
+REGISTRY = paths.projects_registry()
 
 sys.path.insert(0, str(ENTITY_DIR))
 import entity_graph  # noqa: E402
 
 
 def _project_root(project: str = "") -> Path:
-    """按项目 id 解析工程根目录（注册表）；未命中回退默认 manono。"""
-    if project:
-        try:
-            data = json.loads(REGISTRY.read_text(encoding="utf-8"))
-            for p in data.get("projects", []):
-                if p.get("id") == project:
-                    return Path(p["root"])
-        except Exception:
-            pass
-    return PROJECT_DIR
+    """按项目 id 解析工程根目录（注册表）；未命中回退默认工程根。"""
+    return paths.find_project_root(project)
 
 
 def _activate(project: str = "") -> None:

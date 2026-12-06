@@ -21,12 +21,17 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-PROJECT_DIR = Path(r"D:/WorkBuddy/Projects/PRJ-2026-001_Manono")
-REGISTRY = Path(r"D:/WorkBuddy/MASTER/projects.json")
-CADKB = Path(r"D:/WorkBuddy/outputs/projects/2026-08-17-14-05-54/CAD-Knowledge-Base")
+# 代码根：本文件位于 <root>/src/core/site_import.py → 上溯三层，换机器无需改动
+CADKB = Path(__file__).resolve().parent.parent.parent
+if str(CADKB) not in sys.path:
+    sys.path.insert(0, str(CADKB))
+
+from src.core import paths  # noqa: E402
+
+PROJECT_DIR = paths.default_project_dir()
+REGISTRY = paths.projects_registry()
 
 sys.path.insert(0, str(PROJECT_DIR / "02_数据库" / "site_data"))
-sys.path.insert(0, str(CADKB))
 
 import site_core  # noqa: E402
 import src.index.vector_index as vector_index_mod  # noqa: E402

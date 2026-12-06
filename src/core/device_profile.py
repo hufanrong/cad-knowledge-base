@@ -46,7 +46,10 @@ def _file_id_for_drawing(drawing_id: str, project_id: str = "") -> str | None:
 
 
 def _preview_path(drawing_id: str) -> str | None:
-    p = Path(f"D:/WorkBuddy/work/data/knowledge_base/Preview/{drawing_id}.png")
+    from src.core import paths
+
+    # 预览图目录跟随配置的数据根，不写死绝对路径
+    p = paths.preview_dir() / f"{drawing_id}.png"
     return str(p) if p.exists() else None
 
 

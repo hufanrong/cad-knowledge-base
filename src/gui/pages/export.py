@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
+from src.core import paths
 from src.core.export_service import export_device_profiles
 
 
@@ -12,7 +13,8 @@ def render(st):
     st.caption("将设备档案、候选关系等导出为 Excel，便于外部校核或汇报。")
 
     subsystem = st.text_input("按子系统过滤（留空导出全部）", "", key="export_subsystem")
-    out_dir = Path("D:/WorkBuddy/work/data/knowledge_base/Temp/exports")
+    # 导出目录跟随配置的数据根，不写死
+    out_dir = paths.export_dir()
     out_dir.mkdir(parents=True, exist_ok=True)
 
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")

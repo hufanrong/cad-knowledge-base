@@ -5,7 +5,10 @@ from __future__ import annotations
 import sqlite3
 from datetime import datetime
 
-DB = r"D:/WorkBuddy/work/data/knowledge_base/database/cadkb.db"
+from src.core import paths
+
+# 数据库位置由配置决定（config/local.yaml 或 CADKB_DB_PATH 环境变量），不写死
+DB = str(paths.db_path())
 
 
 def _conn():

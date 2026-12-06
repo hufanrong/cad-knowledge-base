@@ -21,30 +21,24 @@ from pathlib import Path
 from fastapi import APIRouter, File, UploadFile
 from pydantic import BaseModel
 
+from src.core import paths
+
 router = APIRouter(prefix="/api/site", tags=["site"])
 
-# 工程定位（工程隔离：默认马诺诺，可用 SITE_PROJECT_DIR 覆盖；P1 支持 ?project= 动态切）
-PROJECT_DIR = Path(os.environ.get(
-    "SITE_PROJECT_DIR", r"D:/WorkBuddy/Projects/PRJ-2026-001_Manono"))
+# 工程定位（工程隔离：可用 ?project= 动态切；默认工程根由配置决定，
+# 不再写死某一具体项目，便于他人用自己的工程部署）
+PROJECT_DIR = paths.default_project_dir()
 SITE_DATA_DIR = PROJECT_DIR / "05_现场资料"
-UPLOAD_DIR = PROJECT_DIR / "02_数据库" / "site_data"
-REGISTRY = Path(r"D:/WorkBuddy/MASTER/projects.json")
+UPLOAD_DIR = paths.site_data_dir()
+REGISTRY = paths.projects_registry()
 
 sys.path.insert(0, str(UPLOAD_DIR))
 import site_core  # noqa: E402
 
 
 def _project_root(project: str = "") -> Path:
-    """按项目 id 解析工程根目录（注册表）；未命中回退默认 manono。"""
-    if project:
-        try:
-            data = json.loads(REGISTRY.read_text(encoding="utf-8"))
-            for p in data.get("projects", []):
-                if p.get("id") == project:
-                    return Path(p["root"])
-        except Exception:
-            pass
-    return PROJECT_DIR
+    """按项目 id 解析工程根目录（注册表）；未命中回退默认工程根。"""
+    return paths.find_project_root(project)
 
 
 def _activate(project: str = "") -> None:

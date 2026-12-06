@@ -18,13 +18,14 @@ import re
 import sqlite3
 from pathlib import Path
 
+from src.core import paths
 from src.utils.logger import setup_logger
 
 logger = setup_logger("cadkb.site_chat")
 
-DEFAULT_CHAT_DB = Path(
-    r"D:\WorkBuddy\Projects\PRJ-2026-001_Manono\02_数据库\chat_archive\chat_archive.db"
-)
+# 群聊档案库默认位置：<默认工程根>/02_数据库/chat_archive/chat_archive.db
+# 不再写死具体项目，可用 CADKB_SITE_CHAT_DB 或切换工程根来定位。
+CHAT_DB_RELATIVE = Path("02_数据库") / "chat_archive" / "chat_archive.db"
 
 _SPLIT_RE = re.compile(r"[\s,，。；;、:：/\\|()（）\[\]【】<>《》\"'“”‘’]+")
 _ALNUM_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9\-_.／/]{1,}")
@@ -40,7 +41,11 @@ _STOP_PHRASES = (
 
 
 def get_chat_db_path() -> Path:
-    return Path(os.environ.get("CADKB_SITE_CHAT_DB", str(DEFAULT_CHAT_DB)))
+    """群聊档案库路径：环境变量优先，否则跟随默认工程根。"""
+    env = os.environ.get("CADKB_SITE_CHAT_DB")
+    if env:
+        return Path(env)
+    return paths.default_project_dir() / CHAT_DB_RELATIVE
 
 
 def available() -> bool:

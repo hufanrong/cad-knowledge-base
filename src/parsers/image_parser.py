@@ -34,12 +34,15 @@ def _configure_tesseract() -> None:
 
     import pytesseract
 
+    from src.core import paths
+
     if not shutil.which("tesseract"):
         exe = Path(r"C:/Program Files/Tesseract-OCR/tesseract.exe")
         if exe.exists():
             pytesseract.pytesseract.tesseract_cmd = str(exe)
-    tess_dir = Path(r"D:/WorkBuddy/work/envs/tessdata")
-    if (tess_dir / "chi_sim.traineddata").exists():
+    # 语言包目录由配置决定（CADKB_TESSDATA / config.ocr.tessdata_dir），不写死
+    tess_dir = paths.tessdata_dir()
+    if tess_dir and (tess_dir / "chi_sim.traineddata").exists():
         os.environ["TESSDATA_PREFIX"] = str(tess_dir)
 
 
