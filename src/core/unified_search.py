@@ -11,6 +11,7 @@ Also provides project/equipment/material-oriented lookups.
 from __future__ import annotations
 
 import json
+import re
 
 from sqlalchemy import text
 
@@ -193,7 +194,8 @@ def get_project_files(project_id: str, limit: int = 50) -> list[dict]:
 # ── internal FTS helpers ─────────────────────────────────────────────
 
 def _fts_documents(session, q: str, limit: int,
-                   project_id: str = "") -> list[dict]:
+                   project_id: str = "",
+                   snippet_radius: int = 80) -> list[dict]:
     match = build_match(q)
     if not match:
         return []
@@ -219,7 +221,7 @@ def _fts_documents(session, q: str, limit: int,
         rows = session.execute(text(sql), params)
         out = []
         for r in rows:
-            snippet = _make_snippet(r.content, q)
+            snippet = _make_snippet(r.content, q, radius=snippet_radius)
             out.append({
                 "file_id": r.file_id,
                 "file_name": r.original_name or r.title,
@@ -365,12 +367,59 @@ def _file_to_dict(r: FileModel) -> dict:
 
 
 def _make_snippet(content: str, query: str, radius: int = 80) -> str:
-    """Return a snippet around the first match."""
+    """Return a snippet around the first match.
+
+    2026-11-13：query 可能是 build_match() 生成的 MATCH 表达式（带引号/AND），
+    在其中直接 find() 几乎必然失败，导致片段永远取正文开头几百字 ——
+    技术参数表往往在文档中后段，于是"文档明明在库里、LLM 却说没有参数"。
+    这里加一级回退：把表达式拆成词，用首个能在正文里定位到的词取窗口。
+    """
     if not content:
         return ""
-    idx = content.lower().find(query.lower())
+    low = content.lower()
+    idx = low.find(query.lower())
+    qlen = len(query)
+    if idx == -1:
+        for term in re.split(r'[\s"()*]+', query):
+            term = term.strip()
+            if len(term) < 2 or term.upper() in ("AND", "OR", "NOT"):
+                continue
+            i = low.find(term.lower())
+            if i >= 0:
+                idx, qlen = i, len(term)
+                break
     if idx == -1:
         return content[: radius * 2].replace("\n", " ")
     start = max(0, idx - radius // 2)
-    end = min(len(content), idx + len(query) + radius)
+    end = min(len(content), idx + qlen + radius)
     return content[start:end].replace("\n", " ")
+
+
+def search_document_content(query: str, limit: int = 30,
+                            project_id: str = "",
+                            snippet_radius: int = 800) -> list[dict]:
+    """仅检索「文档正文」通道（documents_fts），供 RAG / 问答复用。
+
+    2026-11-13 新增。背景：documents_fts 一直有全量正文（14,527 条，
+    PDF/Word/Excel 抽取文本约 4,100 万字符），但问答链路走的是
+    hybrid_search → SearchService，只查图纸文本(texts)与属性(attributes)，
+    从不查文档正文 —— 于是"说明书在库里却问不出来"。
+    本函数把这条通道单独暴露出来，让 hybrid_search 能并进去。
+
+    Args:
+        query: 原始问句（内部交给 build_match() 构造 MATCH，避免 FTS5 语法崩溃）。
+        limit: 返回条数上限。
+        project_id: 工程隔离；空串 = 不过滤。
+
+    Returns:
+        [{file_id, file_name, source_type, match_type, snippet, title, score, ...}]
+    """
+    session = get_session()
+    try:
+        return _fts_documents(session, query.strip(), limit, project_id,
+                              snippet_radius=snippet_radius)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"文档正文检索失败: {e}")
+        return []
+    finally:
+        session.close()

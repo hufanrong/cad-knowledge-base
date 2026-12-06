@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +27,29 @@ from src.core.config import get_config
 from src.utils.logger import setup_logger
 
 logger = setup_logger("cadkb.index.vector")
+
+
+def stable_chunk_id(source_type: str, content: str) -> str:
+    """确定性块 ID —— **只按内容哈希**（2026-11-14 修复，二次修订）。
+
+    原实现 DocumentChunk.chunk_id 默认 uuid4()，每次"重建"都生成新 ID，
+    upsert 无法覆盖只能追加 → 实测 652,721 块里只有 52,960 个唯一内容
+    （重复约 12 倍），HNSW 索引膨胀到 1.4GB，冷启动加载 8~9 分钟。
+
+    第一版修复把 drawing_id 也算进哈希（同图去重、跨图各存一份），
+    实测仍有大量冗余：同一车间的多个日期版本（20250717/20250320/…）、
+    多张图纸共用的标准说明，内容一字不差却各存一份向量。
+
+    现改为只按 (source_type, content) 哈希：
+    - 同一内容全局只存一份向量；
+    - 出处全部记录在 metadata 的 drawing_ids（"|" 分隔）；
+    - upsert 天然幂等，重复重建不再膨胀。
+    """
+    raw = "|".join([
+        (source_type or "").strip(),
+        (content or "").strip(),
+    ])
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:32]
 
 # Embedding model names (HuggingFace). bge-small-zh is small & Chinese.
 DEFAULT_MODEL = "BAAI/bge-small-zh-v1.5"
@@ -198,49 +223,141 @@ class VectorIndex:
             logger.warning(f"Chroma 初始化失败，使用内存索引: {e}")
             self._collection = None
 
+    def clear_all(self) -> bool:
+        """彻底清空索引：删除 chroma 集合 + 清本地缓存（2026-11-14 修复）。
+
+        原 rebuild 用 `if vi._collection is not None` 判断是否删除集合，
+        但 _collection 是懒加载、初始为 None → 删除被静默跳过，
+        "重建"退化为在旧索引上追加副本（uuid4 随机 ID 无法覆盖）。
+        本方法先建立连接再删，杜绝该缺陷。
+
+        Returns:
+            True 表示集合已删除，False 表示仅清空了内存索引。
+        """
+        self._chunks.clear()
+        self._vectors.clear()
+        if not _check_chroma():
+            logger.warning("chromadb 不可用，仅清空内存索引")
+            return False
+        try:
+            # 只建 client，不 get_or_create_collection —— 避免为了删除而
+            # 先把整个 HNSW 索引读进内存（十几万块时会白等几分钟）
+            import chromadb
+            if self._client is None:
+                self._client = chromadb.PersistentClient(path=str(self.persist_dir))
+            self._client.delete_collection("cadkb_chunks")
+            logger.info("已删除旧集合 cadkb_chunks（下次写入时重建）")
+            return True
+        except Exception as e:
+            logger.warning(f"删除集合失败: {e}")
+            return False
+        finally:
+            self._collection = None
+
     # ── indexing ────────────────────────────────────────────────────
 
-    def index_chunks(self, chunks: list[DocumentChunk]) -> int:
+    def index_chunks(
+        self,
+        chunks: list[DocumentChunk],
+        drawings_map: dict[str, list[str]] | None = None,
+    ) -> int:
         """Embed and store chunks.
 
-        Returns number of chunks indexed.
+        Args:
+            chunks: 待写入的块。
+            drawings_map: 可选，{content_id: [drawing_id, ...]} 预合并的出处清单
+                （rebuild 阶段已做过跨图去重，直接传入可省一次元数据回读）。
+
+        Returns:
+            实际写入（去重后）的块数。
         """
         if not chunks:
             return 0
 
+        # ── 内容级去重 + 收集出处（2026-11-14）──────────────────────
+        uniq: dict[str, DocumentChunk] = {}
+        drawings: dict[str, list[str]] = {}
+        for c in chunks:
+            cid = stable_chunk_id(c.source_type, c.content)
+            if cid not in uniq:
+                uniq[cid] = c
+                drawings[cid] = []
+            if drawings_map and cid in drawings_map:
+                for d in drawings_map[cid]:
+                    d = (d or "").strip()
+                    if d and d not in drawings[cid]:
+                        drawings[cid].append(d)
+            d = (c.drawing_id or "").strip()
+            if d and d not in drawings[cid]:
+                drawings[cid].append(d)
+
+        ids = list(uniq.keys())
+        chunks = [uniq[i] for i in ids]
+
         self._ensure_collection()
+
+        # 已存在块：把旧出处合并进来（增量导入时不丢历史图纸）
+        if self._collection is not None and ids:
+            try:
+                GET_BATCH = 2000
+                for i in range(0, len(ids), GET_BATCH):
+                    res = self._collection.get(
+                        ids=ids[i:i + GET_BATCH], include=["metadatas"])
+                    for mid, meta in zip(res.get("ids") or [],
+                                         res.get("metadatas") or []):
+                        meta = meta or {}
+                        old = str(meta.get("drawing_ids")
+                                  or meta.get("drawing_id") or "")
+                        lst = drawings.setdefault(mid, [])
+                        for d in old.split("|"):
+                            d = d.strip()
+                            if d and d not in lst:
+                                lst.append(d)
+            except Exception as e:
+                logger.warning(f"读取已有块元数据失败（跳过出处合并）: {e}")
+
         texts = [c.content for c in chunks]
         vectors = embed_texts(texts)
 
         # Keep local copies for memory fallback
-        for c, vec in zip(chunks, vectors):
-            self._chunks[c.chunk_id] = c
-            self._vectors[c.chunk_id] = vec
+        for cid, c, vec in zip(ids, chunks, vectors):
+            self._chunks[cid] = c
+            self._vectors[cid] = vec
 
         if self._collection is not None:
+            def _build_meta(cid: str, c: Any) -> dict:
+                meta = {
+                    "drawing_id": c.drawing_id,
+                    # 跨图重复只存一份向量，出处全部记在这里
+                    "drawing_ids": "|".join(drawings.get(cid, [c.drawing_id])[:30]),
+                    "source_type": c.source_type,
+                    "entity_id": c.entity_id,
+                    "handle": c.handle or "",
+                    "layer": c.layer or "",
+                    "layout": c.layout or "",
+                    # 工程标签（P1）：按 files 表反查；未命中=平台级
+                    "project_id": resolve_project_id(c.drawing_id, c.source_type),
+                }
+                # 块自带元数据（文档块的 file_name/file_type/chunk_index 等）
+                for k, v in (c.metadata or {}).items():
+                    if k in meta:
+                        continue
+                    if isinstance(v, (str, int, float, bool)):
+                        meta[k] = v
+                return meta
+
             try:
                 # chromadb 单次 upsert 有 batch 上限（默认 5000 左右），分批写入
                 BATCH = 2000
                 for i in range(0, len(chunks), BATCH):
                     batch = chunks[i:i + BATCH]
+                    batch_ids = ids[i:i + BATCH]
                     self._collection.upsert(
-                        ids=[c.chunk_id for c in batch],
+                        ids=batch_ids,
                         embeddings=vectors[i:i + BATCH],
                         documents=[c.content for c in batch],
-                        metadatas=[
-                            {
-                                "drawing_id": c.drawing_id,
-                                "source_type": c.source_type,
-                                "entity_id": c.entity_id,
-                                "handle": c.handle or "",
-                                "layer": c.layer or "",
-                                "layout": c.layout or "",
-                                # 工程标签（P1）：按 files 表反查；未命中=平台级
-                                "project_id": resolve_project_id(
-                                    c.drawing_id, c.source_type),
-                            }
-                            for c in batch
-                        ],
+                        metadatas=[_build_meta(cid, c)
+                                   for cid, c in zip(batch_ids, batch)],
                     )
             except Exception as e:
                 logger.warning(f"Chroma upsert 失败，仅内存索引: {e}")
@@ -248,24 +365,64 @@ class VectorIndex:
         return len(chunks)
 
     def delete_drawing(self, drawing_id: str) -> int:
-        """Remove all chunks of a drawing from the index."""
+        """把某张图纸的出处从索引里摘掉（2026-11-14 改为"出处感知"）。
+
+        内容级去重后，一段文本可能同时属于多张图纸。这里不能整块删除：
+        - 若块还属于其他图纸 → 只把本图纸从 drawing_ids 里移除；
+        - 若已无其他出处 → 才真正删除该块。
+
+        Returns:
+            真正删除的块数（仅更新出处的块不计入）。
+        """
         self._ensure_collection()
+        if self._collection is None:
+            removed = [cid for cid, c in self._chunks.items()
+                       if c.drawing_id == drawing_id]
+            for cid in removed:
+                self._chunks.pop(cid, None)
+                self._vectors.pop(cid, None)
+            return len(removed)
 
-        # Remove from memory maps
-        removed = [
-            cid for cid, c in self._chunks.items()
-            if c.drawing_id == drawing_id
-        ]
-        for cid in removed:
-            self._chunks.pop(cid, None)
-            self._vectors.pop(cid, None)
+        to_delete: list[str] = []
+        to_update_ids: list[str] = []
+        to_update_meta: list[dict] = []
+        try:
+            res = self._collection.get(
+                where={"drawing_id": drawing_id}, include=["metadatas"])
+            for cid, meta in zip(res.get("ids") or [],
+                                 res.get("metadatas") or []):
+                meta = meta or {}
+                merged = [d for d in str(meta.get("drawing_ids")
+                                         or meta.get("drawing_id") or "").split("|")
+                          if d and d != drawing_id]
+                if merged:
+                    new_meta = dict(meta)
+                    new_meta["drawing_id"] = merged[0]
+                    new_meta["drawing_ids"] = "|".join(merged[:30])
+                    to_update_ids.append(cid)
+                    to_update_meta.append(new_meta)
+                else:
+                    to_delete.append(cid)
+        except Exception as e:
+            logger.warning(f"查询待删块失败: {e}")
+            return 0
 
-        if self._collection is not None:
+        if to_delete:
             try:
-                self._collection.delete(where={"drawing_id": drawing_id})
+                self._collection.delete(ids=to_delete)
             except Exception as e:
                 logger.warning(f"Chroma delete 失败: {e}")
-        return len(removed)
+        if to_update_ids:
+            try:
+                self._collection.update(ids=to_update_ids,
+                                        metadatas=to_update_meta)
+            except Exception as e:
+                logger.warning(f"Chroma update 失败: {e}")
+
+        for cid in to_delete:
+            self._chunks.pop(cid, None)
+            self._vectors.pop(cid, None)
+        return len(to_delete)
 
     # ── query ───────────────────────────────────────────────────────
 
@@ -424,3 +581,75 @@ def _cosine(a: list[float], b: list[float]) -> float:
     if na == 0 or nb == 0:
         return 0.0
     return dot / (na * nb)
+
+
+# ---------------------------------------------------------------------------
+# 进程内单例（2026-11-13 修复内存泄漏）
+# ---------------------------------------------------------------------------
+# 背景：VectorIndex.__init__ 每次都新建 chromadb.PersistentClient，
+# 而 chroma 会把整份 HNSW 索引（本库约 1.4GB）映射进进程内存且不主动释放。
+# 导入链路里 importer 每处理一个文件就 VectorIndex() 一次（删除旧向量 + 写新向量），
+# 监听器连续跑两天累积到 10GB 级，并把系统物理内存压到不足 2GB；
+# 同时多个 client 并发打开同一 chroma 目录 → sqlite 写锁互抢 → 8100 检索卡死。
+#
+# 现在统一走 get_vector_index()：同一 persist_dir 在进程内只创建一次。
+# ---------------------------------------------------------------------------
+_VI_CACHE: dict[str, "VectorIndex"] = {}
+_VI_LOCK = threading.Lock()
+
+
+def get_vector_index(persist_dir: str | Path | None = None) -> "VectorIndex":
+    """获取进程内共享的 VectorIndex（按 persist_dir 缓存，线程安全）。
+
+    与直接 `VectorIndex()` 的区别：不会重复打开 chroma 目录、
+    不会重复映射 HNSW 索引，从而避免内存累积与写锁争抢。
+    """
+    config = get_config()
+    target = Path(persist_dir or config.embeddings_dir).resolve()
+    key = str(target).lower()
+    with _VI_LOCK:
+        vi = _VI_CACHE.get(key)
+        if vi is None:
+            vi = VectorIndex(target)
+            _VI_CACHE[key] = vi
+            logger.info(f"向量索引实例已创建（进程内复用）: {key}")
+        return vi
+
+
+def vector_index_loaded() -> "VectorIndex | None":
+    """取已创建的实例；尚未创建则返回 None —— **不会触发加载**。
+
+    供 /api/status 这类健康检查使用：避免统计接口顺带把 1.4GB 索引
+    拽进内存（那会让状态页卡 8~9 分钟，看起来像服务挂了）。
+    """
+    with _VI_LOCK:
+        for vi in _VI_CACHE.values():
+            return vi
+    return None
+
+
+# ---------------------------------------------------------------------------
+# 向量入库长度门槛（2026-11-14 索引瘦身）
+# ---------------------------------------------------------------------------
+# 体检结论（65.3 万块）：79.8% 的块内容 ≤8 字，平均仅 8.8 字，抽样是
+#   GL12-1 / %%C140X5 / 5.750 / gc111 / DN25 / CD / 003 这类图纸碎片
+#   （位号、尺寸、CAD 格式符、块名噪声）。
+# 这类碎片：语义价值≈0，却占了 1.4GB 索引的八成体积，把冷启动拖到 8~9 分钟。
+# 它们的关键词检索能力由 texts_fts（124 万行）/ attributes_fts（23.6 万行）完整覆盖，
+# 因此向量库不再收录，只留真正有语义的块（>8 字）。
+# 需要恢复旧行为时置 CADKB_VECTOR_MIN_CHARS=0。
+MIN_VECTOR_CHUNK_CHARS = int(os.environ.get("CADKB_VECTOR_MIN_CHARS", "8"))
+
+
+def filter_embeddable_chunks(chunks, min_chars: int | None = None):
+    """过滤掉过短的块，只保留值得向量化的内容。
+
+    返回 (保留列表, 丢弃数)。min_chars 为 0 或负数时不丢任何块。
+    """
+    if not chunks:
+        return [], 0
+    limit = MIN_VECTOR_CHUNK_CHARS if min_chars is None else min_chars
+    if limit <= 0:
+        return list(chunks), 0
+    kept = [c for c in chunks if len((c.content or "").strip()) >= limit]
+    return kept, len(chunks) - len(kept)

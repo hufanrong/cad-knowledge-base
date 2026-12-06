@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from src.index.search_service import SearchService
 from src.index.search_result import SearchResult
-from src.index.vector_index import VectorIndex
+from src.index.vector_index import VectorIndex, get_vector_index
 from src.utils.logger import setup_logger
 
 logger = setup_logger("cadkb.rag.hybrid")
@@ -29,7 +29,7 @@ class HybridSearch:
 
     def __init__(self, vector_index: VectorIndex | None = None):
         self.search_service = SearchService()
-        self.vector_index = vector_index or VectorIndex()
+        self.vector_index = vector_index or get_vector_index()
 
     def close(self):
         self.search_service.close()
@@ -93,6 +93,19 @@ class HybridSearch:
             )
         except Exception as e:
             logger.warning(f"结构化检索失败: {e}")
+
+        # 4. Document full-text（2026-11-13 新增）——文档正文通道
+        #    documents_fts 一直存着全量正文（PDF/Word/Excel 抽取文本约 4,100 万字符），
+        #    但这里原先只查图纸文本(texts)与属性(attributes)，文档正文从未参与问答，
+        #    导致"说明书/装箱单/质证书在库里却问不出来"。此处并入同一套 FTS 打分。
+        doc_fts_results: list[dict] = []
+        try:
+            from src.core.unified_search import search_document_content
+
+            doc_fts_results = search_document_content(
+                query, limit=top_k * 3, project_id=project_id)
+        except Exception as e:
+            logger.warning(f"文档正文检索失败: {e}")
 
         # Merge by content identity (normalized lower)
         merged: dict[str, dict] = {}
@@ -159,6 +172,37 @@ class HybridSearch:
         for r in structured_results:
             add_structured(r)
 
+        # 文档正文结果并入（source_type=document，走同一权重与多通道加权）
+        def add_document(d: dict):
+            content = (d.get("snippet") or "")[:1200]
+            if not content:
+                return
+            key = f"doc:{d.get('file_id','')}:{content}".lower()
+            score = float(d.get("score") or 0) * self.FTS_WEIGHT
+            if key in merged:
+                merged[key]["score"] = max(merged[key]["score"], score)
+                return
+            merged[key] = {
+                "content": content,
+                "source_type": "document",
+                "drawing_id": d.get("drawing_id") or d.get("file_id") or "",
+                "handle": "",
+                "layer": "",
+                "score": score,
+                "fts_score": float(d.get("score") or 0),
+                "vector_score": None,
+                "metadata": {
+                    "file_id": d.get("file_id", ""),
+                    "file_name": d.get("file_name") or d.get("title") or "",
+                    "doc_source_type": d.get("source_type", ""),
+                    "original_path": d.get("original_path", ""),
+                    "match_type": "document_fts",
+                },
+            }
+
+        for d in doc_fts_results:
+            add_document(d)
+
         # If a result matched in multiple channels, boost the score
         for item in merged.values():
             channels = 1
@@ -172,7 +216,7 @@ class HybridSearch:
         logger.info(
             f"混合检索: '{query}' → {len(ranked)} 个唯一结果 "
             f"(fts={len(fts_results)}, vector={len(vector_results)}, "
-            f"structured={len(structured_results)})"
+            f"structured={len(structured_results)}, doc_fts={len(doc_fts_results)})"
         )
         return ranked[:top_k]
 
