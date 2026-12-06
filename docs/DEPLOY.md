@@ -147,6 +147,68 @@ API 支持按工程切换：`GET /api/entities/workshops?project=myproj`。
 
 ---
 
+## 四之二、竣工制作模板体系（templates/）
+
+仓库自带 21 套竣工表模板与生成器，clone 后即可跑通「设备重量确认单 → 九类竣工表」的生成流程。
+
+### 目录构成
+
+| 路径 | 内容 | 说明 |
+|------|------|------|
+| `templates/jg_master/` | 9 套主模板 | 生成器直接读写的样式骨架，单文件含多张表 |
+| `templates/jg_completion/` | 12 套竣工表 | 变量形式 `{{project_name}}`，供模板库渲染 |
+| `templates/shared/` | 分部分项清单、试运转句式库、标准说明 | 纯配置，无项目数据 |
+| `src/jg/gen_jg_docs.py` | 九类表生成器 | 按确认单设备清单填表 |
+| `src/jg/jg_bridge.py` | 平台桥接层 | 配置驱动 + 自动发现车间 + 生成/下载 |
+| `config/jg/config.example.json` | 配置模板 | 复制为 `config/jg/config.json` 后修改 |
+
+### 模板已脱敏
+
+仓内模板不含任何具体工程数据。项目名、业主、监理、承包商、人名、位号、图号、供货厂家
+已全部替换为 `XX项目` / `XX安装单位` / `XX设备制造厂` 等占位符或 `{{变量}}`。
+**成品中的真实信息来自你的配置，不来自模板。**
+
+### 接上自己的项目
+
+```bash
+cp config/jg/config.example.json config/jg/config.json
+```
+
+1. 改 `presets.root`：指向你的竣工资料目录（按车间分子目录，每个车间含 `*重量确认单*.xlsx`）
+2. 改 `overrides`：各车间的 `shop`（车间名）、`gapn`（图号）、`pos`（设备位号规则：`[设备名关键字, 规格关键字, 位号]`）
+3. 改 `meta`：项目名、安装单位、监理、项目经理等
+
+```python
+from src.jg import jg_bridge as B
+
+B.status()                                     # 模板与配置自检
+B.workshops("concentration")                   # 自动发现车间（扫描确认单）
+B.preview("concentration", "你的车间键")          # 只读预览设备清单（键取自 workshops 返回值）
+B.generate("concentration", "你的车间键",
+           out_override="D:/out/试运行")         # 生成九类表
+```
+
+### 换成自己的模板
+
+模板为可替换资产，不必迁就仓内样式：
+
+1. 把公司/甲方规定的表格另存为 docx 放入 `templates/jg_master/`，
+   **文件名与 `config.json` 的 `table_types[].file` 一致**即可被复用
+2. 保留表格中的**标签列文字**（「设备名称」「施工图号」「生产厂家」「规格型号」
+   「单位(子单位)工程名称」「设备位号」等），生成器按标签定位填值；值列内容会被覆盖
+3. 模板可放仓库之外：设 `CADKB_JG_TPL_DIR` 指向你的模板目录
+
+> 模板中若出现「XX车间」占位，生成时替换为配置的车间名。
+> 若使用自有模板且占位写法不同，用 `CADKB_JG_SHOP_PLACEHOLDERS` 指定（逗号分隔）。
+
+### 字段覆盖范围
+
+- 生成器自动填：设备名称、位号、图号、厂家、规格型号、单位/分部工程、检查项目与规范条款
+- 由 `meta` 填：项目名、安装单位、监理、项目经理、技术负责人、质量负责人
+- **签字、日期、实测偏差一律留空；统计数字按实际行数计算，不写死、不代填**
+
+---
+
 ## 五、典型部署形态
 
 **单机自用**：全部默认，数据在仓库内 `data/`。最省事，但 `git clean` 前务必确认数据已备份。
