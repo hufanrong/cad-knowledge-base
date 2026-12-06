@@ -205,7 +205,12 @@ class Config:
         return pattern.sub(_sub, value)
 
     def _yaml_get(self, key: str, default=None):
-        """Get nested value from YAML config using dot notation."""
+        """Get nested value from YAML config using dot notation.
+
+        字符串值统一做一次 ``${VAR}`` 展开，这样配置里可以直接引用环境变量
+        （如 ``model: ${CADKB_LLM_MODEL:-gpt-4o-mini}``），
+        而不必在每个字段处单独处理。
+        """
         keys = key.split(".")
         val = self._yaml_config
         for k in keys:
@@ -213,7 +218,7 @@ class Config:
                 val = val[k]
             else:
                 return default
-        return val
+        return self._expand(val) if isinstance(val, str) else val
 
     def _resolve_path(self, path_str: str) -> Path:
         """Resolve a path relative to project root if not absolute.

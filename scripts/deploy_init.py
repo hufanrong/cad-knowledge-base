@@ -236,11 +236,12 @@ def main() -> int:
     print("   3) 查看状态：     python -m src.cli.main status")
     print("   4) 重建向量索引： python -m src.cli.main rebuild-index --embeddings")
     print("\n 数据目录（不入库，请自行备份）：")
+    from src.core import paths as _paths
     from src.core.config import get_config as _gc
 
     c = _gc()
     print(f"   数据根  {c.kb_root}")
-    print(f"   工程根  {c.default_project_dir}")
+    print(f"   工程根  {_paths.find_project_root()}")
     return 0
 
 

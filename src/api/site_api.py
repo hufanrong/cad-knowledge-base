@@ -18,22 +18,44 @@ import sys
 import tempfile
 from pathlib import Path
 
-from fastapi import APIRouter, File, UploadFile
+from fastapi import APIRouter, File, HTTPException, UploadFile
 from pydantic import BaseModel
 
 from src.core import paths
 
 router = APIRouter(prefix="/api/site", tags=["site"])
 
-# 工程定位（工程隔离：可用 ?project= 动态切；默认工程根由配置决定，
-# 不再写死某一具体项目，便于他人用自己的工程部署）
-PROJECT_DIR = paths.default_project_dir()
+# 工程定位（工程隔离：可用 ?project= 动态切；默认工程根由注册表 default 决定，
+# 不写死具体项目，便于他人用自己的工程部署）
+PROJECT_DIR = paths.find_project_root()
 SITE_DATA_DIR = PROJECT_DIR / "05_现场资料"
 UPLOAD_DIR = paths.site_data_dir()
 REGISTRY = paths.projects_registry()
 
 sys.path.insert(0, str(UPLOAD_DIR))
-import site_core  # noqa: E402
+try:
+    import site_core  # noqa: E402
+    _SITE_IMPORT_ERROR = ""
+except Exception as _exc:  # 工程工作区可能尚未创建（新部署常态）
+    site_core = None  # type: ignore[assignment]
+    _SITE_IMPORT_ERROR = f"{type(_exc).__name__}: {_exc}"
+
+
+def _site():
+    """取 site_core 模块；工程未初始化时返回 503 而非拖垮整个 API。
+
+    新部署者首次启动时通常还没有 <工程根>/02_数据库/site_data，
+    若在模块顶层直接失败，连知识库检索都不可用，体验上等同部署失败。
+    """
+    if site_core is None:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "现场记录模块不可用：工程未初始化。"
+                f"请确认工程根下存在 02_数据库/site_data（{_SITE_IMPORT_ERROR}）"
+            ),
+        )
+    return site_core
 
 
 def _project_root(project: str = "") -> Path:
@@ -43,7 +65,7 @@ def _project_root(project: str = "") -> Path:
 
 def _activate(project: str = "") -> None:
     """切换活动工程现场资料区。"""
-    site_core.set_project(str(_project_root(project)))
+    _site().set_project(str(_project_root(project)))
 
 
 class ReclassifyResp(BaseModel):
@@ -66,16 +88,16 @@ class SiteFileResp(BaseModel):
 async def upload_file(file: UploadFile = File(...), project: str = "") -> dict:
     """接收文件 → 存临时 → 归档到现场资料区（来源 web_upload）→ 返回登记结果。"""
     _activate(project)
-    manifest = site_core.load_manifest()
+    manifest = _site().load_manifest()
     # 用原始文件名落临时文件（sanitize 防路径穿越）
     safe_name = Path(file.filename or "upload.bin").name
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td) / safe_name
         tmp.write_bytes(await file.read())
-        result = site_core.archive_file(
+        result = _site().archive_file(
             tmp, manifest, dry_run=False, extract=False, source="web_upload")
     if result["status"] == "new":
-        site_core.save_manifest(manifest)
+        _site().save_manifest(manifest)
         rec = result["record"]
         return {
             "status": "ok",
@@ -103,17 +125,17 @@ def import_doc(req: ImportDocReq) -> dict:
 @router.get("/files", response_model=SiteFileResp, summary="现场资料列表/查询")
 def list_files(date: str = "", status: str = "", q: str = "", project: str = "") -> SiteFileResp:
     _activate(project)
-    files = site_core.query_site_files(date=date, status=status, q=q)
+    files = _site().query_site_files(date=date, status=status, q=q)
     return SiteFileResp(total=len(files), files=files)
 
 
 @router.post("/reclassify", response_model=ReclassifyResp, summary="重识别待确认项")
 def reclassify(project: str = "") -> ReclassifyResp:
     _activate(project)
-    manifest = site_core.load_manifest()
+    manifest = _site().load_manifest()
     before = sum(1 for r in manifest["记录"].values() if r["状态"] == "待确认")
-    site_core.reclassify()
-    manifest = site_core.load_manifest()
+    _site().reclassify()
+    manifest = _site().load_manifest()
     after = sum(1 for r in manifest["记录"].values() if r["状态"] == "待确认")
     return ReclassifyResp(moved=before - after, pending=after,
                           message="重识别完成")

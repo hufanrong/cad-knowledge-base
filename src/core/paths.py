@@ -179,27 +179,33 @@ def load_projects() -> dict:
 
 
 def find_project_root(project_id: str = "") -> Path:
-    """按工程 id 查注册表得到工程根；未命中回退默认工程根。"""
-    if project_id:
-        for p in load_projects().get("projects", []):
-            if p.get("id") == project_id:
+    """按工程 id 查注册表得到工程根。
+
+    未指定 id 时使用注册表的 ``default``；注册表缺失或未命中，
+    回退到配置中的默认工程根。这样 ``projects.json`` 是工程选择的唯一来源。
+    """
+    data = load_projects()
+    target = project_id or data.get("default", "")
+    if target:
+        for p in data.get("projects", []):
+            if p.get("id") == target:
                 return Path(p["root"])
     return default_project_dir()
 
 
 def entity_graph_dir(project_dir: Optional[Path] = None) -> Path:
     """实体图数据库目录：<工程根>/02_数据库/entity_graph。"""
-    base = Path(project_dir) if project_dir else default_project_dir()
+    base = Path(project_dir) if project_dir else find_project_root()
     return base / "02_数据库" / "entity_graph"
 
 
 def site_data_dir(project_dir: Optional[Path] = None) -> Path:
     """现场记录服务目录：<工程根>/02_数据库/site_data。"""
-    base = Path(project_dir) if project_dir else default_project_dir()
+    base = Path(project_dir) if project_dir else find_project_root()
     return base / "02_数据库" / "site_data"
 
 
 def project_outputs_dir(project_dir: Optional[Path] = None) -> Path:
     """工程输出目录：<工程根>/04_输出。"""
-    base = Path(project_dir) if project_dir else default_project_dir()
+    base = Path(project_dir) if project_dir else find_project_root()
     return base / "04_输出"
