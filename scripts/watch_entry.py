@@ -13,21 +13,62 @@
 
 日志：<kb>/Temp/watch_entry.log
 """
+import contextlib
 import json
 import os
 import shutil
 import sys
+import tempfile
 import time
+import uuid
 from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+# 2026-11-13（方案 B）：监听器只负责"解析入库"，不写向量。
+#   原先每导一个文件都会打开 chroma 并映射整份 HNSW 索引（约 1.4GB），
+#   监听器连跑两天累积到 10GB 级内存，并把 8100 检索卡在 chroma 写锁上。
+#   向量改由夜间计划任务 WB_RebuildVector 统一重建；
+#   代价：新导入文件当天只有 FTS 关键词检索，重建后才有语义召回。
+os.environ.setdefault("CADKB_SKIP_VECTOR_WRITE", "1")
 
 from src.core.config import get_config
 from src.file_manager.importer import import_file, DOC_EXTENSIONS
 from src.utils.logger import setup_logger
 
 logger = setup_logger("cadkb.watch_entry")
+
+
+def _already_running() -> int | None:
+    """单实例检查（2026-11-13）：返回已在运行的 watch_entry 进程 PID（不含自己）。
+
+    背景：监听器有两条启动通道——注册表 Run 开机自启（pythonw）与
+    MASTER/restart_services_hidden.py 每次重启服务时拉起（python.exe）。
+    两者互不知情，且 pid 文件在由 Run 通道启动时不更新，
+    于是每重启一次服务就叠加一个实例，各自泄漏十 GB 级内存。
+    这里改为按进程命令行判定，任何通道启动的实例都能被识别。
+    """
+    try:
+        import psutil
+    except Exception:  # psutil 缺失时不做拦截（宁可重复也不阻断导入）
+        return None
+    me = os.getpid()
+    for proc in psutil.process_iter(["pid", "name", "cmdline"]):
+        try:
+            info = proc.info
+            if info["pid"] == me:
+                continue
+            cmdline = info.get("cmdline") or []
+            joined = " ".join(cmdline).replace("/", "\\").lower()
+            if "watch_entry.py" not in joined:
+                continue
+            if "python" not in (info.get("name") or "").lower():
+                continue
+            return info["pid"]
+        except Exception:  # noqa: BLE001  进程已退出/无权限
+            continue
+    return None
 
 CAD_EXTENSIONS = {".dwg", ".dxf", ".dwt", ".dws"}
 IMPORTABLE = CAD_EXTENSIONS | DOC_EXTENSIONS
@@ -39,6 +80,18 @@ SKIP_EXTENSIONS = {
     ".py", ".js", ".ts", ".java", ".asm", ".s", ".lsp", ".scr",
     ".log", ".ini", ".cfg", ".json", ".xml",
     ".bak", ".dwl", ".dwl2",
+    # 2026-11-13 新增：组态/三维/可执行等工程附属文件——不是可入库文档。
+    #   .gra/.hmi/.prj 是 DEH/PLC/上位机工程组态数据（DCS 工程师用来下装，非资料）；
+    #   此前未列入跳过表，监听器把它们当文档送解析 → 全部失败 →
+    #   108 个 .gra 被搬进「回收中转站\失败\」（2026-11-13 事故）。
+    #   原则：不认识的文件留在原地不动，绝不搬走。
+    ".gra", ".hmi", ".prj", ".scd",
+    ".sldprt", ".sldasm", ".slddrw", ".step", ".stp", ".igs", ".iges",
+    ".exe", ".dll", ".sys", ".db", ".pickle", ".pdb",
+    ".7z",
+    # 2026-11-25 新增：微信导出的 .hevc 视频（占 475 个）解析器不支持，
+    # 此前逐个失败搬进「失败区」。视频暂不入库，原样留存。
+    ".hevc", ".mp4", ".mov", ".avi", ".mkv", ".wmv", ".flv",
 }
 
 # zip 解压跳过列表（= 入口黑名单 + .txt：防压缩包内大量文本/源码文件拖垮队列）
@@ -61,7 +114,9 @@ RECYCLE_DIR = Path(
 # 子目录隔离：这些目录不参与扫描
 # （2026-08-31 新增 _导入记录：季度导入记录表常住入口，不允许被当文件导入/归档）
 # （2026-11-02 新增 _微信群聊导出：群聊归档成果库，只读留存，禁止当待导入文件搬走）
-SKIP_DIRS = {"_已处理", "_失败", "_待处理", "_导入记录", "_微信群聊导出"}
+SKIP_DIRS = {"_已处理", "_失败", "_待处理", "_导入记录", "_微信群聊导出", "_不需入库"}
+# 2026-11-25：新增 `_不需入库`——老板定案的"跳过类型文件集中存放区"
+#   （.mc/.mct/.cpp/.gra/.dwl 等 DEH 组态源码，无解析价值但不删除，原位留存）。
 
 # 导入记录表（2026-08-31 新增，老板定案）：
 #   按季度一个文件，常住入口目录 _导入记录/ 下，不中转、不删除。
@@ -72,6 +127,9 @@ RECORD_FILE_PREFIX = "资料库导入记录"
 # 文件稳定判定：连续两次扫描 size/mtime 一致才算写完
 STABLE_SECONDS = 3.0
 STABLE_CHECKS = 2
+# 快路径（2026-11-25）：mtime 距今超过该秒数，说明文件早已写完，直接判稳定，
+# 免掉固定 2×STABLE_SECONDS（6 秒/文件）的空等。批量投放上万文件时提速约 6 倍。
+STABLE_GRACE_SECONDS = 60.0
 
 # 处理超时（单文件，CAD 走 ODA 可能较慢）
 PROCESS_TIMEOUT = 600
@@ -114,14 +172,80 @@ def _precheck_duplicate(p: Path) -> dict | None:
     return None
 
 
+LONG_PATH_THRESHOLD = 240  # Windows 普通文件 API 在 ≥260 字符时失败，取 240 留余量
+
+
+def _needs_staging(p: Path) -> bool:
+    """是否需要暂存副本（2026-11-25：超长路径必须先落到短路径才能被解析器读取）。"""
+    if os.name != "nt":
+        return False
+    s = str(p)
+    if s.startswith("\\\\?\\"):
+        return False
+    try:
+        return len(os.path.abspath(s)) >= LONG_PATH_THRESHOLD
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _staged_copy(p: Path) -> Path:
+    """把超长路径文件复制到短路径临时目录，供解析器按扩展名正常读取。
+
+    2026-11-25：必须保留原始文件名——解析器以 path.name 作为 original_name 入库，
+    用随机名会污染知识库（实测一度入库为 1795607869467_ab14330e.pdf）。
+    做法：Temp\\cadkb_longpath\\<随机子目录>\\<原名>，子目录隔离同名冲突。
+    """
+    tmp_root = Path(tempfile.gettempdir()) / "cadkb_longpath" / uuid.uuid4().hex[:8]
+    tmp_root.mkdir(parents=True, exist_ok=True)
+    dst = tmp_root / p.name
+    shutil.copy2(_win_long(p), str(dst))
+    return dst
+
+
+def _iter_entry_files():
+    r"""枚举入口全部文件（2026-11-25：支持 Windows 超长路径）。
+
+    坑：Path.rglob 能枚举到 ≥260 字符的深路径，但 is_file() 恒返回 False，
+    这些文件被当作"不是文件"静默跳过——入口里 46 份嵌套极深的 xls 因此
+    永远入不了队（监听器每轮空转、CPU 有占用但零产出）。
+    改用 os.walk 沿 \\\?\\ 前缀根遍历，文件名天然可信（无需再 is_file 判定），
+    再把路径还原为普通绝对路径交给后续逻辑。
+    """
+    root = os.path.abspath(str(ENTRY))
+    walk_root = root
+    if os.name == "nt" and not root.startswith("\\\\?\\"):
+        walk_root = ("\\\\?\\UNC\\" + root[2:]) if root.startswith("\\\\") else "\\\\?\\" + root
+    for dirpath, _dirnames, filenames in os.walk(walk_root):
+        for fn in filenames:
+            full = os.path.join(dirpath, fn)
+            if full.startswith("\\\\?\\UNC\\"):
+                full = "\\\\" + full[8:]
+            elif full.startswith("\\\\?\\"):
+                full = full[4:]
+            yield Path(full)
+
+
 def wait_stable(p: Path, timeout: float = 30.0) -> bool:
-    """等待文件写入完成（拷贝中的文件 size 会变化）。"""
+    """等待文件写入完成（拷贝中的文件 size 会变化）。
+
+    2026-11-25 快路径：mtime 距今已超过 STABLE_GRACE_SECONDS 的文件必然早已写完，
+    直接判稳定，不再空等 2×STABLE_SECONDS；只有"刚写入"的文件才走原逐次比对。
+    """
+    try:
+        st0 = os.stat(_win_long(p))
+        if time.time() - st0.st_mtime > STABLE_GRACE_SECONDS:
+            return True
+    except FileNotFoundError:
+        return False
+    except OSError:
+        pass  # 特殊路径取不到 stat 时退回原逻辑
+
     t0 = time.time()
     last = None
     stable = 0
     while time.time() - t0 < timeout:
         try:
-            st = p.stat()
+            st = os.stat(_win_long(p))
             sig = (st.st_size, st.st_mtime_ns)
             if sig == last:
                 stable += 1
@@ -137,16 +261,61 @@ def wait_stable(p: Path, timeout: float = 30.0) -> bool:
     return False
 
 
+def _fix_recorded_source(result, origin: Path) -> None:
+    """把库里登记的来源路径改回入口真实路径（2026-11-25）。
+
+    长路径文件是从 Temp 短路径副本解析的，解析器会把 original_path 记成副本路径，
+    归档后副本删除 → 库中来源路径成为无效路径，季度记录表的"来源路径"也随之错乱。
+    """
+    if not isinstance(result, dict):
+        return
+    fid = result.get("file_id")
+    if not fid:
+        return
+    try:
+        import sqlite3
+
+        con = sqlite3.connect(get_config().db_path, timeout=20)
+        con.execute("update files set original_path=? where file_id=?", (str(origin), fid))
+        con.commit()
+        con.close()
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"回填来源路径失败 {origin.name}: {e}")
+
+
 def process_file(p: Path, done_dir: Path, failed_dir: Path) -> dict:
-    """处理单个文件。zip 先解压再递归导入；其余走 import_file。返回 {status, message, ...}。"""
+    """处理单个文件（2026-11-25：超长路径先暂存到短路径再解析，原件照常归档）。"""
+    if not _needs_staging(p):
+        return _process_file(p, p, done_dir, failed_dir)
+    try:
+        staged = _staged_copy(p)
+    except Exception as e:  # noqa: BLE001
+        logger.error(f"长路径暂存失败 {p.name}: {e}")
+        return {"status": "error", "message": f"长路径暂存失败: {e}"}
+    try:
+        result = _process_file(p, staged, done_dir, failed_dir)
+    finally:
+        with contextlib.suppress(Exception):
+            staged.unlink()
+        with contextlib.suppress(Exception):
+            staged.parent.rmdir()
+    _fix_recorded_source(result, p)
+    return result
+
+
+def _process_file(origin: Path, p: Path, done_dir: Path, failed_dir: Path) -> dict:
+    """origin=入口原件（归档用），p=实际解析路径（可能是短路径暂存副本）。
+
+    zip 先解压再递归导入；其余走 import_file。返回 {status, message, ...}。
+    """
     p = p.resolve()
-    name = p.name
+    name = origin.name
 
     # 压缩包：解压到知识库 Temp 并递归导入内部文件
     if p.suffix.lower() == ".zip":
         result = extract_and_import(p, failed_dir)
         # 压缩包本体无论成功/失败都归入已处理（内部文件已逐一遍历导入）
-        _move_file(p, done_dir)
+        _move_file(origin, done_dir)
         return result
 
     # 重复即跳过：命中知识库已有内容直接归档，不解析（2026-08-29）
@@ -154,7 +323,7 @@ def process_file(p: Path, done_dir: Path, failed_dir: Path) -> dict:
         dup = _precheck_duplicate(p)
         if dup:
             logger.info(f"{name} -> duplicate(预查重跳过): 与知识库 {dup['file_name']} 同内容，直接归档")
-            _move_file(p, done_dir)
+            _move_file(origin, done_dir)
             return dup
 
     try:
@@ -171,13 +340,13 @@ def process_file(p: Path, done_dir: Path, failed_dir: Path) -> dict:
         note = result.get("message", "") if status in ("duplicate", "failed") else ""
         if note:
             logger.info(f"{name} -> {status}: {note}")
-        _move_file(p, target_dir)
+        _move_file(origin, target_dir)
         return result
 
     # error / 不支持的类型 → 失败区
     msg = result.get("message", str(result)) if isinstance(result, dict) else str(result)
     logger.warning(f"{name} -> {status}: {msg}")
-    _move_file(p, failed_dir)
+    _move_file(origin, failed_dir)
     return result
 
 
@@ -282,6 +451,26 @@ def extract_and_import(zip_path: Path, failed_dir: Path, depth: int = 0) -> dict
 _MOVE_FAILED: set = set()  # 移动失败过的文件（沙箱拦截等），不再重试，避免每轮重复报错
 
 
+def _win_long(path) -> str:
+    r"""Windows 长路径支持（2026-11-23）。
+
+    入口里存在嵌套极深的完工资料目录（实测最深路径 259 字符），
+    shutil.move / mkdir 在超过 MAX_PATH 时抛 WinError 3（系统找不到指定的路径），
+    导致文件判重后无法归档、每轮被重复扫描。这里给绝对路径加 \\?\ 前缀绕过限制。
+    """
+    p = str(path)
+    if os.name != "nt":
+        return p
+    if p.startswith("\\\\?\\"):
+        return p
+    ap = os.path.abspath(p)
+    if len(ap) < 240:
+        return ap
+    if ap.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + ap[2:]
+    return "\\\\?\\" + ap
+
+
 def _move_file(p: Path, target_dir: Path):
     """移入目标目录，**保留文件在入口内的相对目录结构**（避免同名冲突，便于事后核对）。
 
@@ -296,11 +485,14 @@ def _move_file(p: Path, target_dir: Path):
     except ValueError:
         rel = Path(p.name)
     dest = target_dir / rel
-    dest.parent.mkdir(parents=True, exist_ok=True)
+    if len(str(dest)) >= 240:
+        # 目标路径同样超长：退化为按文件名平铺，避免再次触发 MAX_PATH
+        dest = target_dir / p.name
     if dest.exists():
         dest = dest.parent / f"{p.stem}_{int(time.time())}{p.suffix}"
     try:
-        shutil.move(str(p), str(dest))
+        os.makedirs(_win_long(dest.parent), exist_ok=True)
+        shutil.move(_win_long(p), _win_long(dest))
         try:
             shown = dest.relative_to(ENTRY)
         except ValueError:
@@ -388,10 +580,18 @@ def refresh_quarter_record():
 def rebuild_relations():
     """重建 belongs_to_subsystem 关联（幂等，与新图建立联系）。"""
     try:
+        import contextlib
+        import io
+
         from scripts.build_file_relations import main as br_main
-        import argparse
+
         sys.argv = ["build_file_relations", "--yes"]
-        br_main()
+        # 2026-11-13：build_file_relations 内部有进度条 print（含 '▒' 等框线字符），
+        # 在 GBK 控制台/pythonw 下抛 UnicodeEncodeError 导致整个重建中途失败、
+        # 白跑一遍还占着 cadkb.db 写锁。这里把它的输出接到内存缓冲，不写控制台。
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            br_main()
         logger.info("belongs_to_subsystem 关联已重建")
     except Exception as e:
         logger.warning(f"关系重建失败（不影响导入）: {e}")
@@ -412,12 +612,16 @@ def scan_once() -> int:
         failed_dir = ENTRY / "_失败" / date_str
 
     files = []
-    for f in ENTRY.rglob("*"):
-        if not f.is_file() or f.name.startswith("~$"):
+    for f in _iter_entry_files():
+        if f.name.startswith("~$"):
             continue
         if f.suffix.lower() in SKIP_EXTENSIONS:
             continue
-        if any(seg in SKIP_DIRS for seg in f.relative_to(ENTRY).parts[:-1]):
+        try:
+            rel_parts = f.relative_to(ENTRY).parts[:-1]
+        except ValueError:
+            rel_parts = f.parts[:-1]
+        if any(seg in SKIP_DIRS for seg in rel_parts):
             continue
         files.append(f)
     files.sort(key=lambda f: (f.suffix.lower() in CAD_EXTENSIONS, str(f)))  # 文档优先，CAD 后处理
@@ -431,8 +635,9 @@ def scan_once() -> int:
         logger.info(f"开始导入: {f.name}")
         r = process_file(f, done_dir, failed_dir)
         n += 1
-        if n % 10 == 0:
-            rebuild_relations()
+    # 2026-11-13：关系重建从"每 10 个文件一次"改为"整批结束后一次"。
+    #   原逻辑每 10 个文件就全量重建关系表（本库 220 万条），单次耗时数分钟且
+    #   全程持有 cadkb.db 写锁 → 8100 的 /api/status、/api/query 直接卡死超时。
     if n:
         rebuild_relations()
         refresh_quarter_record()
@@ -440,20 +645,16 @@ def scan_once() -> int:
 
 
 def main():
-    from watchdog.events import FileSystemEventHandler
-    from watchdog.observers.polling import PollingObserver
+    # 单实例护栏：已有实例在跑则直接退出（2026-11-13，治双实例叠加泄漏）
+    other = _already_running()
+    if other:
+        logger.warning(f"检测到已在运行的监听器 PID={other}，本实例（PID={os.getpid()}）退出")
+        print(f"[watch_entry] 已有实例 PID={other} 在运行，本实例退出")
+        return
 
-    logger.info(f"资料库入口监听启动: {ENTRY}")
+    logger.info(f"资料库入口监听启动: {ENTRY} (PID={os.getpid()})")
+    logger.info("向量写入已关闭（CADKB_SKIP_VECTOR_WRITE=1），向量由夜间重建任务统一生成")
     ENTRY.mkdir(parents=True, exist_ok=True)
-
-    class Handler(FileSystemEventHandler):
-        def on_any_event(self, event):
-            # 收到事件后延迟扫描，让文件拷完；实际扫描自带稳定检测
-            pass
-
-    observer = PollingObserver(timeout=5)
-    observer.schedule(Handler(), str(ENTRY), recursive=True)
-    observer.start()
 
     try:
         scan_once()  # 启动先处理存量
@@ -461,8 +662,7 @@ def main():
             time.sleep(15)  # ponytail: 15s 轮询足够，事件驱动需更复杂的状态机
             scan_once()
     except KeyboardInterrupt:
-        observer.stop()
-    observer.join()
+        logger.info("收到中断信号，监听器退出")
 
 
 if __name__ == "__main__":

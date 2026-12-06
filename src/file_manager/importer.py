@@ -1,5 +1,6 @@
 """File import orchestrator — ties together file management, parsing, and storage."""
 
+import os
 from datetime import datetime
 from pathlib import Path
 
@@ -100,9 +101,9 @@ def import_file(
         existing = repo.find_by_hash(file_hash)
         if existing:
             try:
-                from src.index.vector_index import VectorIndex
+                from src.index.vector_index import get_vector_index
 
-                VectorIndex().delete_drawing(existing.drawing_id)
+                get_vector_index().delete_drawing(existing.drawing_id)
             except Exception as e:
                 logger.warning(f"旧向量索引清理失败: {e}")
 
@@ -152,15 +153,30 @@ def import_file(
         logger.warning(f"空间分析失败（不影响解析结果）: {path.name} - {e}")
 
     # 5.3 Vector indexing (Phase 6) — build embeddings for RAG
-    try:
-        from src.chunker import chunk_result
-        from src.index.vector_index import VectorIndex
+    # 2026-11-13：CADKB_SKIP_VECTOR_WRITE=1 时跳过向量写入（监听器导入场景）。
+    #   理由：导入每个文件都会打开 chroma 并映射整份 HNSW 索引，既吃内存又抢写锁；
+    #   监听器改为"只解析入库、不写向量"，向量统一由夜间 WB_RebuildVector 重建。
+    #   影响：新导入文件当天只有 FTS 关键词检索，次日重建后具备语义召回。
+    if os.environ.get("CADKB_SKIP_VECTOR_WRITE", "0") == "1":
+        logger.info(f"跳过向量写入(CADKB_SKIP_VECTOR_WRITE=1): {path.name}")
+    else:
+        try:
+            from src.chunker import chunk_result
+            from src.index.vector_index import (
+                filter_embeddable_chunks,
+                get_vector_index,
+            )
 
-        chunks = chunk_result(result)
-        if chunks:
-            VectorIndex().index_chunks(chunks)
-    except Exception as e:
-        logger.warning(f"向量索引失败（不影响解析结果）: {path.name} - {e}")
+            chunks = chunk_result(result)
+            if chunks:
+                # 2026-11-14 索引瘦身：短图纸碎片不入向量（FTS 已覆盖）
+                kept, cut = filter_embeddable_chunks(chunks)
+                if kept:
+                    get_vector_index().index_chunks(kept)
+                if cut:
+                    logger.info(f"向量瘦身: 跳过 {cut} 个短块 (<8 字): {path.name}")
+        except Exception as e:
+            logger.warning(f"向量索引失败（不影响解析结果）: {path.name} - {e}")
 
     # 6. Fill in file info
     result.drawing.file_hash = file_hash
@@ -305,12 +321,19 @@ def import_document(file_path: str | Path, force: bool = False) -> dict:
         _store_document_content(doc_result, outputs, reg)
 
         # 3.1.1 Document vectorization (Phase 6: RAG across formats)
-        try:
-            from src.core.document_rag import index_document_content
+        # 2026-11-21：此前这里无视 CADKB_SKIP_VECTOR_WRITE，批量导入时每篇文档都会
+        #   打开 chroma 集合（426MB HNSW）+ 导入 transformers/torch（bge 模型），
+        #   单篇动辄数分钟——正是群聊批量导入卡死的根因。
+        #   与图纸路径统一：设了跳过开关就交给夜间 WB_RebuildVector（--embeddings 已覆盖文档）。
+        if os.environ.get("CADKB_SKIP_VECTOR_WRITE") == "1":
+            logger.info(f"跳过文档向量化(CADKB_SKIP_VECTOR_WRITE=1): {path.name}")
+        else:
+            try:
+                from src.core.document_rag import index_document_content
 
-            index_document_content(file_id)
-        except Exception as e:
-            logger.warning(f"文档向量化失败（不影响导入）: {path.name} - {e}")
+                index_document_content(file_id)
+            except Exception as e:
+                logger.warning(f"文档向量化失败（不影响导入）: {path.name} - {e}")
 
         # 3.2 Project inference (Phase 5): filename/title/path with confidence
         try:

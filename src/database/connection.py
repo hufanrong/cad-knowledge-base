@@ -1,10 +1,11 @@
 """Database connection and initialization."""
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from src.core.config import get_config
@@ -15,6 +16,32 @@ logger = setup_logger("cadkb.database")
 
 _engine = None
 _SessionLocal = None
+
+# 2026-11-21：库已 11GB，SQLite 默认 page cache 仅 2MB、mmap 关闭，
+# 单张图入库（几千实体 + 上万关系 + FTS 行）会因页反复换入换出而耗时数十分钟。
+# 这里按连接设置性能参数（不改 journal_mode，避免破坏 mode=ro 的只读脚本）：
+#   cache_size  -262144 → 256MB 页缓存
+#   mmap_size   1GB     → 内存映射读，省 read() 系统调用
+#   temp_store  MEMORY  → 临时表/排序走内存
+#   synchronous 保持 FULL（断电安全优先，单图只有一次提交，fsync 不是瓶颈）
+_PRAGMAS = {
+    "cache_size": "-262144",
+    "mmap_size": "1073741824",
+    "temp_store": "MEMORY",
+    "busy_timeout": "300000",
+}
+
+
+def _install_pragmas(engine) -> None:
+    @event.listens_for(engine, "connect")
+    def _set_pragmas(dbapi_conn, _record):  # noqa: ANN001
+        try:
+            cur = dbapi_conn.cursor()
+            for k, v in _PRAGMAS.items():
+                cur.execute(f"PRAGMA {k}={v}")
+            cur.close()
+        except Exception as e:  # noqa: BLE001  参数设置失败不阻断连接
+            logger.warning(f"SQLite PRAGMA 设置失败: {e}")
 
 
 def get_engine():
@@ -30,6 +57,7 @@ def get_engine():
             echo=False,
             connect_args={"check_same_thread": False, "timeout": 300},
         )
+        _install_pragmas(_engine)
         logger.info(f"数据库引擎已创建: {db_path}")
     return _engine
 

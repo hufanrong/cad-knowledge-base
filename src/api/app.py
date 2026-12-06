@@ -14,6 +14,8 @@ Run with: cadkb serve  (or uvicorn src.api.app:app)
 
 from __future__ import annotations
 
+import os
+import time
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -40,13 +42,20 @@ logger = setup_logger("cadkb.api")
 _vector_index_cache: Any | None = None
 _llm_client_cache: Any | None = None
 
+# 预热状态（2026-11-13）：loading / ready / failed
+_WARMUP: dict = {"state": "idle", "chunks": 0, "error": "", "elapsed": 0.0}
+
 
 def _get_cached_vector_index():
-    global _vector_index_cache
-    if _vector_index_cache is None:
-        from src.index.vector_index import VectorIndex
-        _vector_index_cache = VectorIndex()
-    return _vector_index_cache
+    """取向量索引实例（2026-11-13 起统一走进程内单例）。
+
+    原实现自行 `VectorIndex()`，与 hybrid_search 内部的 get_vector_index()
+    并行存在 —— 同一进程会持有两个 chromadb client，各自映射一份 1.4GB HNSW
+    索引，内存直接翻倍，且互相争 chroma 的 sqlite 锁。这里改为共用单例。
+    """
+    from src.index.vector_index import get_vector_index
+
+    return get_vector_index()
 
 
 def _get_cached_llm_client():
@@ -56,12 +65,67 @@ def _get_cached_llm_client():
     return _llm_client_cache
 
 
+def _start_warmup() -> None:
+    """启动后台预热（2026-11-13，**默认关闭**，需 CADKB_WARMUP=1 显式开启）。
+
+    实测结论（务必先读再启用）：
+      chroma 首次加载 HNSW（1.4GB / 65 万 chunks）期间，本进程内即使是
+      daemon 线程也会把整个解释器饿死 —— 加载的 3~9 分钟里
+      /api/health 也从 200 变成连接超时，比"把加载留给第一个请求"更糟
+      （原方案至少健康检查立即可用，只是首个业务请求慢）。
+      故默认关闭；保留实现供将来改造成"独立进程预热"（子进程加载完退出，
+      不占主进程 GIL）或"索引瘦身"后再启用。
+
+    为将来改造预留的要点：
+      1. 不能在本进程内做重加载，必须独立进程；
+      2. 模型已在本机缓存（~/.cache/huggingface），离线加载 48 秒即可，
+         需 HF_HUB_OFFLINE=1/TRANSFORMERS_OFFLINE=1；
+      3. 任一环节失败只记警告，不影响服务启动。
+    """
+    import threading
+
+    os.environ.setdefault("HF_HUB_OFFLINE", "1")
+    os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+
+    def _run() -> None:
+        t0 = time.time()
+        _WARMUP["state"] = "loading"
+        try:
+            from src.index.vector_index import get_vector_index
+
+            n = get_vector_index().count()
+            _WARMUP.update(state="ready", chunks=n, elapsed=round(time.time() - t0, 1))
+            logger.info(f"[预热] 向量索引就绪: chunks={n} 耗时={time.time() - t0:.1f}s")
+        except Exception as e:  # noqa: BLE001
+            _WARMUP.update(state="failed", error=str(e)[:200],
+                           elapsed=round(time.time() - t0, 1))
+            logger.warning(f"[预热] 向量索引加载失败（检索将降级）: {e}")
+            return
+        try:
+            from src.index.vector_index import _get_embedder
+
+            _get_embedder()
+            _WARMUP["elapsed"] = round(time.time() - t0, 1)
+            logger.info(f"[预热] Embedding 模型就绪 总耗时={time.time() - t0:.1f}s")
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[预热] Embedding 模型加载失败（检索降级为 n-gram）: {e}")
+
+    threading.Thread(target=_run, name="kb-warmup", daemon=True).start()
+    logger.info("[预热] 已启动后台预热（不阻塞服务就绪）")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     cfg = get_config()
     cfg.ensure_directories()
     init_database()
     logger.info("API 启动完成")
+    # 预热默认关闭：实测会在加载期间饿死整个进程（连 /api/health 都不响应）。
+    # 需要时置 CADKB_WARMUP=1 开启，详见 _start_warmup() 说明。
+    if os.environ.get("CADKB_WARMUP", "0") == "1":
+        _start_warmup()
+    else:
+        _WARMUP["state"] = "idle"  # 首个业务请求触发现场加载（原行为）
     yield
 
 
@@ -127,14 +191,41 @@ def api_status():
     stats = repo.get_database_stats()
     session.close()
 
-    try:
-        vi = _get_cached_vector_index()
-        vector_backend = vi.backend
-        vector_chunks = vi.count()
-    except Exception as e:
-        logger.warning(f"Vector index stats unavailable: {e}")
+    # 2026-11-13：预热未完成时不再现场加载（原先会把请求线程卡住 8~9 分钟），
+    # 直接回报加载中，让门户/监控能区分"在加载"和"挂了"。
+    if _WARMUP["state"] == "ready":
+        try:
+            vi = _get_cached_vector_index()
+            vector_backend = vi.backend
+            vector_chunks = vi.count()
+        except Exception as e:
+            logger.warning(f"Vector index stats unavailable: {e}")
+            vector_backend = "unavailable"
+            vector_chunks = -1
+    elif _WARMUP["state"] == "loading":
+        vector_backend = "warming_up"
+        vector_chunks = 0
+    elif _WARMUP["state"] == "failed":
         vector_backend = "unavailable"
         vector_chunks = -1
+    else:
+        # 未预热：只在索引「已经加载过」时读取统计；尚未加载则回报 lazy，
+        # 绝不在这里触发加载 —— 否则打开状态页就等于把 1.4GB 索引拽进内存，
+        # 页面卡 8~9 分钟且期间 /api/health 也超时（2026-11-13 实测）。
+        try:
+            from src.index.vector_index import vector_index_loaded
+
+            vi = vector_index_loaded()
+            if vi is None:
+                vector_backend = "lazy"
+                vector_chunks = -2
+            else:
+                vector_backend = vi.backend
+                vector_chunks = vi.count()
+        except Exception as e:
+            logger.warning(f"Vector index stats unavailable: {e}")
+            vector_backend = "unavailable"
+            vector_chunks = -1
 
     try:
         llm = _get_cached_llm_client()
@@ -155,6 +246,8 @@ def api_status():
         "relationships": stats["relationships"],
         "vector_backend": vector_backend,
         "vector_chunks": vector_chunks,
+        "warmup_state": _WARMUP["state"],
+        "warmup_elapsed": _WARMUP["elapsed"],
         "llm_available": llm_available,
         "llm_model": llm_model,
     }

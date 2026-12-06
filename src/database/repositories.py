@@ -511,50 +511,43 @@ class DrawingRepository:
         self.session.add(model)
 
     def _update_fts(self, drawing_id: str, result: ParseResult):
-        """Update FTS5 full-text indexes."""
-        # Texts FTS
-        for txt in result.texts:
-            try:
-                self.session.execute(text(
-                    "INSERT INTO texts_fts (text_content, drawing_id, entity_id, layer, layout) "
-                    "VALUES (:content, :did, :eid, :layer, :layout)"
-                ), {
-                    "content": txt.text_content,
-                    "did": drawing_id,
-                    "eid": txt.entity_id,
-                    "layer": txt.layer,
-                    "layout": txt.layout,
-                })
-            except Exception as e:
-                logger.warning(f"FTS texts 插入失败: {e}")
+        """Update FTS5 full-text indexes.
 
-        # Attributes FTS
-        for attrib in result.attributes:
-            try:
-                self.session.execute(text(
-                    "INSERT INTO attributes_fts (tag, value, drawing_id, block_name) "
-                    "VALUES (:tag, :value, :did, :bname)"
-                ), {
-                    "tag": attrib.tag,
-                    "value": attrib.value,
-                    "did": drawing_id,
-                    "bname": attrib.block_name,
-                })
-            except Exception as e:
-                logger.warning(f"FTS attributes 插入失败: {e}")
-
-        # Drawings FTS
+        2026-11-21：原实现逐行 INSERT，FTS5 单行约 68ms——一张 4,800 条文字的大图
+        光建索引就要 5 分钟以上（cProfile 实测 326s/4,827 行），把批量导入拖成小时级。
+        改为先 flush 落表，再用一条 INSERT ... SELECT 从 texts/block_attributes/drawings
+        批量灌入（与 repair_mtext_content 的 --rebuild-fts 同款手法，实测快两个数量级）。
+        """
         try:
-            self.session.execute(text(
+            self.session.flush()  # 保证待写入的 texts/attributes/drawings 已落表
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"FTS 前置 flush 失败: {e}")
+
+        statements = (
+            (
+                "texts",
+                "INSERT INTO texts_fts (text_content, drawing_id, entity_id, layer, layout) "
+                "SELECT text_content, drawing_id, entity_id, layer, layout "
+                "FROM texts WHERE drawing_id = :did",
+            ),
+            (
+                "attributes",
+                "INSERT INTO attributes_fts (tag, value, drawing_id, block_name) "
+                "SELECT tag, value, drawing_id, block_name "
+                "FROM block_attributes WHERE drawing_id = :did",
+            ),
+            (
+                "drawings",
                 "INSERT INTO drawings_fts (file_name, notes, drawing_id) "
-                "VALUES (:fname, :notes, :did)"
-            ), {
-                "fname": result.drawing.file_name,
-                "notes": result.drawing.notes or "",
-                "did": drawing_id,
-            })
-        except Exception as e:
-            logger.warning(f"FTS drawings 插入失败: {e}")
+                "SELECT file_name, COALESCE(notes, ''), drawing_id "
+                "FROM drawings WHERE drawing_id = :did",
+            ),
+        )
+        for label, stmt in statements:
+            try:
+                self.session.execute(text(stmt), {"did": drawing_id})
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"FTS {label} 批量写入失败: {e}")
 
     # ─── Query Methods ───────────────────────────────────────────────
 
