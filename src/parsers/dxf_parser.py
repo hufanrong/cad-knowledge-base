@@ -13,6 +13,7 @@ Key principles:
 from __future__ import annotations
 
 import math
+import os
 import re
 from datetime import datetime
 from pathlib import Path
@@ -72,6 +73,12 @@ class DXFParser(BaseParser):
     def __init__(self):
         self._strip_mtext = True
         self._save_raw_mtext = True
+        # 块内文字提取（2026-11-20 修复）：CAXA 类图纸把标题栏、明细表、重量表
+        # 都做成块引用，只扫顶层会把这类表格式文字整段丢掉。
+        self._max_block_text_depth = int(os.environ.get("CADKB_BLOCK_TEXT_DEPTH", "3"))
+        self._max_nested_texts = int(os.environ.get("CADKB_MAX_NESTED_TEXTS", "50000"))
+        self._nested_text_count = 0
+        self._nested_seen: set[tuple[str, str]] = set()
 
     @property
     def name(self) -> str:
@@ -79,7 +86,8 @@ class DXFParser(BaseParser):
 
     @property
     def version(self) -> str:
-        return f"ezdxf-{ezdxf.__version__}"
+        # +bt1 = 2026-11-20 起支持块内文字提取（block text），用于区分重解析前后的记录
+        return f"ezdxf-{ezdxf.__version__}+bt1"
 
     @property
     def supported_types(self) -> list[str]:
@@ -141,6 +149,8 @@ class DXFParser(BaseParser):
         )
 
         drawing_id = result.drawing.drawing_id
+        self._nested_text_count = 0
+        self._nested_seen = set()
 
         # 1. Extract layers
         for layer in doc.layers:
@@ -352,6 +362,20 @@ class DXFParser(BaseParser):
                 # Extract block attributes
                 attribs = self._extract_attributes(entity, drawing_id, cad_entity.entity_id, source_file)
                 result.attributes.extend(attribs)
+                # 递归取出块内文字（2026-11-20 修复）：CAXA 类图纸把标题栏、
+                # 明细表、重量表都做成块引用，只扫顶层会整段丢失这类文字。
+                if self._max_block_text_depth > 0:
+                    try:
+                        ins_pt = tuple(entity.dxf.insert) if entity.dxf.insert else None
+                    except Exception:
+                        ins_pt = None
+                    self._process_nested_block(
+                        entity, result, drawing_id, source_file,
+                        layout=layout, space=space, depth=1,
+                        parent_handle=handle,
+                        block_name=cad_entity.block_name or "",
+                        origin=ins_pt,
+                    )
 
         except Exception as e:
             result.errors.append({
@@ -360,6 +384,108 @@ class DXFParser(BaseParser):
                 "error": str(e),
             })
             logger.warning(f"  实体解析失败: {etype} handle={handle} - {e}")
+
+    # ─── Block-internal text extraction (2026-11-20) ─────────────────
+
+    def _process_nested_block(
+        self, insert, result: ParseResult, drawing_id: str, source_file: str,
+        layout: str, space: SpaceType, depth: int, parent_handle: str,
+        block_name: str, origin=None,
+    ):
+        """递归提取块引用内部的文字（TEXT/MTEXT），并继续下探嵌套块。
+
+        背景：CAXA 及多数厂家图把标题栏、BOM 明细表、设备重量表做成块引用，
+        只扫顶层实体时这类表格式文字会整段丢失（实测某工艺图顶层仅 1 条文字，
+        块内还有 235 条）。此方法只补文字，不落几何实体，避免实体表膨胀。
+        合成 handle 形如 "<父INSERT handle>~<块内 handle>"，保证同一块被多次
+        引用时不与主键冲突，同时可溯源到父块。
+        """
+        if depth > self._max_block_text_depth:
+            return
+        if self._nested_text_count >= self._max_nested_texts:
+            result.warnings.append({
+                "entity_type": "INSERT",
+                "handle": parent_handle,
+                "message": f"块内文字已达上限 {self._max_nested_texts}，停止下探",
+            })
+            return
+        try:
+            children = list(insert.virtual_entities())
+        except Exception as e:
+            result.warnings.append({
+                "entity_type": "INSERT",
+                "handle": parent_handle,
+                "message": f"块内实体展开失败: {e}",
+            })
+            return
+
+        for child in children:
+            if self._nested_text_count >= self._max_nested_texts:
+                break
+            try:
+                ctype = child.dxftype().upper()
+            except Exception:
+                continue
+            cdxf = child.dxf
+            child_handle = (cdxf.handle or "") if hasattr(cdxf, "handle") else ""
+            synthetic = (
+                f"{parent_handle}~{child_handle}" if child_handle
+                else f"{parent_handle}~x{self._nested_text_count}"
+            )
+            if ctype in ("TEXT", "MTEXT"):
+                # 同一块被多次引用时块内文字重复 → 用「块名 + 相对插入点 + 内容」
+                # 去重：仅同一位置的同一内容视为重复，表格里重复的数值单元格
+                # （数量"1"、电压"380V"）位置不同，不会被误合并。
+                # 注意：ODA 转出的块内虚拟实体 handle 常为空，不能用 handle 做键。
+                raw = (cdxf.text or "") if hasattr(cdxf, "text") else ""
+                try:
+                    cpos = cdxf.insert if hasattr(cdxf, "insert") and cdxf.insert else None
+                except Exception:
+                    cpos = None
+                if cpos is not None and origin is not None:
+                    rel = (round(cpos[0] - origin[0], 1), round(cpos[1] - origin[1], 1))
+                else:
+                    rel = (None, None)
+                dedup_key = (block_name, ctype, rel, raw.strip())
+                if raw.strip() and dedup_key in self._nested_seen:
+                    continue
+                self._nested_seen.add(dedup_key)
+                layer_name = cdxf.layer if hasattr(cdxf, "layer") else "0"
+                cad_entity = CADEntity(
+                    drawing_id=drawing_id,
+                    handle=synthetic,
+                    entity_type=ctype,
+                    layer=layer_name,
+                    layout=layout,
+                    space=space,
+                    color=cdxf.color if hasattr(cdxf, "color") and cdxf.color else 256,
+                    linetype=cdxf.linetype if hasattr(cdxf, "linetype") else "BYLAYER",
+                    lineweight=cdxf.lineweight if hasattr(cdxf, "lineweight") else -2,
+                    properties={"nested": True, "block_name": block_name},
+                    source_file=source_file,
+                    source_handle=child_handle,
+                    source_layer=layer_name,
+                    data_tier=DataTier.NORMALIZED,
+                )
+                cad_entity.block_name = block_name
+                result.entities.append(cad_entity)
+                text_entity = self._extract_text(
+                    child, ctype, drawing_id, synthetic, layer_name, layout,
+                    cad_entity.entity_id,
+                )
+                if text_entity:
+                    text_entity.block_name = block_name
+                    result.texts.append(text_entity)
+                    self._nested_text_count += 1
+            elif ctype == "INSERT" and depth < self._max_block_text_depth:
+                nested_name = cdxf.name if hasattr(cdxf, "name") else ""
+                self._process_nested_block(
+                    child, result, drawing_id, source_file,
+                    layout=layout, space=space, depth=depth + 1,
+                    parent_handle=synthetic,
+                    block_name=nested_name or block_name,
+                    origin=origin,
+                )
 
     # ─── Entity Data Extraction ──────────────────────────────────────
 
@@ -823,10 +949,21 @@ class DXFParser(BaseParser):
         text = text.replace("\\P", "\n")
         # \\n → newline
         text = text.replace("\\n", "\n")
-        # Remove {\\fCode;...} font commands
+        # Remove {\fCode;...} font commands
         text = re.sub(r"\{\\[^;]+;", "", text)
-        # Remove \\A, \\C, \\H, \\W, \\Q, \\T, \\S codes
-        text = re.sub(r"\\[ACfHhWwQqTsS\.;0-9\-\.,/\\\(\)]+", "", text)
+        # 控制码形如 \T1.1; \W0.425474; \A1; \C1; \H2.5x; \Q15; \S1^2; 一律连分号一起去掉。
+        # 2026-11-20 修复：旧正则把码后面的数字也吞掉（"80ZJ-36"→"ZJ-36"，
+        # "Q=2T，H=12m"→"=2T，H=12m"），导致型号/数量等关键内容被破坏。
+        # \S（堆叠分数）先转普通文本：\S1^2; → "1/2"，\S1/2; → "1/2"，
+        # 否则会被通用规则连同内容删掉
+        text = re.sub(r"\\S([^;{}\\^]*)\^([^;{}]*);", r"\1/\2", text)
+        text = re.sub(r"\\S([^;{}\\^]*);", r"\1", text)
+        text = re.sub(r"\\[A-Za-z][^;\\{}]*;", "", text)
+        # 无参数控制码：\L \l \O \o \K \k（下划线/上划线起止）、\N（换列）
+        text = re.sub(r"\\[LOloKk]", "", text)
+        text = text.replace("\\N", "\n")
+        # 少数不带分号的单字符控制符（\P 已处理）直接去掉反斜杠+字母
+        text = re.sub(r"\\[A-Za-z](?!\w)", "", text)
         # Remove remaining braces
         text = text.replace("{", "").replace("}", "")
         # Remove \\~ (non-breaking space)
